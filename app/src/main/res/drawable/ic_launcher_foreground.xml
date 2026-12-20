@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer glass squircle ring -->
+    <path
+        android:fillColor="#33FFFFFF"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeWidth="2.5"
+        android:pathData="M54,24 C74,24 84,34 84,54 C84,74 74,84 54,84 C34,84 24,74 24,54 C24,34 34,24 54,24 Z" />
+    <!-- Inner luminous refracting prism -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,35 L70,54 L54,73 L38,54 Z" />
+    <!-- Subtle inner core cutout -->
+    <path
+        android:fillColor="#FF15295E"
+        android:pathData="M54,45 L61,54 L54,63 L47,54 Z" />
+</vector>

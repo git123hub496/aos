@@ -1,0 +1,6 @@
+{
+  "name": "aOS",
+  "description": "Tactile liquid glass mobile launcher and spatial home-screen OS interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
