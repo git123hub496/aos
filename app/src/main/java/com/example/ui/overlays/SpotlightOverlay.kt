@@ -238,7 +238,13 @@ fun SpotlightSearchOverlay(
                           .testTag("spotlight_app_${app.packageName}")
                           .clickable { onLaunchApp(app) },
                     ) {
-                      LuminaSquircleIcon(app = app, size = 54.dp)
+                      LuminaSquircleIcon(
+                        app = app,
+                        size = 54.dp,
+                        iconStyle = state.iconStyle,
+                        iconTintColor = state.iconTint.color,
+                        styledBitmap = state.styledIcons[app.id],
+                      )
                       Text(
                         text = app.title,
                         style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
@@ -264,7 +270,13 @@ fun SpotlightSearchOverlay(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                  LuminaSquircleIcon(app = app, size = 40.dp)
+                  LuminaSquircleIcon(
+                    app = app,
+                    size = 40.dp,
+                    iconStyle = state.iconStyle,
+                    iconTintColor = state.iconTint.color,
+                    styledBitmap = state.styledIcons[app.id],
+                  )
                   Column(modifier = Modifier.weight(1f)) {
                     Text(
                       text = app.title,

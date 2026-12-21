@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityOptions
+import android.app.NotificationManager
+import android.app.UiModeManager
 import android.app.WallpaperManager
 import android.app.role.RoleManager
 import android.bluetooth.BluetoothAdapter
@@ -14,6 +16,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -26,6 +29,7 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
@@ -40,9 +44,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
+import java.net.NetworkInterface
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -52,8 +62,16 @@ import androidx.compose.ui.geometry.Rect as ComposeRect
 import com.example.ui.glass.WallpaperPreset
 import androidx.core.content.ContextCompat
 import com.example.model.AppCategory
+import com.example.model.CalendarAgendaSnapshot
+import com.example.model.CalendarDayScope
+import com.example.model.CalendarEvent
+import com.example.model.CustomWallpaperEntry
+import com.example.model.IconSizePreset
+import com.example.model.IconStyleMode
+import com.example.model.IconTintOption
 import com.example.model.InstalledApp
 import com.example.model.WeatherTelemetry
+import com.example.model.WidgetType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -74,7 +92,19 @@ object SystemDeviceRepository {
   private const val KEY_WALLPAPER_PRESET = "wallpaper_preset"
   private const val KEY_MIDNIGHT_MODE = "midnight_mode"
   private const val KEY_EDGE_OVERLAY = "edge_overlay_enabled"
+  private const val KEY_ICON_STYLE = "icon_style_mode"
+  private const val KEY_ICON_TINT = "icon_tint_option"
+  private const val KEY_ICON_SIZE = "icon_size_preset"
+  private const val KEY_GLASS_BLUR_DP = "glass_blur_dp"
+  private const val KEY_PLAIN_SURFACE = "plain_surface_mode"
+  private const val KEY_WALLPAPER_BLUR_DP = "wallpaper_blur_dp"
+  private const val KEY_WALLPAPER_DIM = "wallpaper_dim_amount"
+  private const val KEY_WALLPAPER_PARALLAX = "wallpaper_parallax"
+  private const val KEY_SHOW_HOME_LABELS = "show_home_labels"
+  private const val KEY_VISIBLE_WIDGETS = "visible_widgets"
+  private const val KEY_ACTIVE_CUSTOM_WALLPAPER_ID = "active_custom_wallpaper_id"
   private const val CUSTOM_WALLPAPER_FILE = "custom_wallpaper.jpg"
+  private const val WALLPAPER_GALLERY_DIR = "wallpapers"
   private const val KEY_DEVICE_WALLPAPER_SYNCED = "device_wallpaper_synced"
   private const val KEY_ORDER_PREFIX = "order_"
 
@@ -100,6 +130,10 @@ object SystemDeviceRepository {
     return fine || coarse
   }
 
+  fun hasCalendarPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
+      PackageManager.PERMISSION_GRANTED
+
   fun canWriteSystemSettings(context: Context): Boolean =
     Settings.System.canWrite(context)
 
@@ -111,15 +145,80 @@ object SystemDeviceRepository {
     wallpaperPreset: String? = null,
     isMidnight: Boolean? = null,
     edgeOverlayEnabled: Boolean? = null,
+    iconStyle: IconStyleMode? = null,
+    iconTint: IconTintOption? = null,
+    iconSize: IconSizePreset? = null,
+    glassBlurDp: Float? = null,
+    plainSurfaceMode: Boolean? = null,
+    wallpaperBlurDp: Float? = null,
+    wallpaperDimAmount: Float? = null,
+    wallpaperParallax: Boolean? = null,
+    showHomeLabels: Boolean? = null,
+    visibleWidgets: Set<WidgetType>? = null,
+    activeCustomWallpaperId: String? = null,
   ) {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     prefs.edit().apply {
       wallpaperPreset?.let { putString(KEY_WALLPAPER_PRESET, it) }
       isMidnight?.let { putBoolean(KEY_MIDNIGHT_MODE, it) }
       edgeOverlayEnabled?.let { putBoolean(KEY_EDGE_OVERLAY, it) }
+      iconStyle?.let { putString(KEY_ICON_STYLE, it.name) }
+      iconTint?.let { putString(KEY_ICON_TINT, it.name) }
+      iconSize?.let { putString(KEY_ICON_SIZE, it.name) }
+      glassBlurDp?.let { putFloat(KEY_GLASS_BLUR_DP, it) }
+      plainSurfaceMode?.let { putBoolean(KEY_PLAIN_SURFACE, it) }
+      wallpaperBlurDp?.let { putFloat(KEY_WALLPAPER_BLUR_DP, it) }
+      wallpaperDimAmount?.let { putFloat(KEY_WALLPAPER_DIM, it) }
+      wallpaperParallax?.let { putBoolean(KEY_WALLPAPER_PARALLAX, it) }
+      showHomeLabels?.let { putBoolean(KEY_SHOW_HOME_LABELS, it) }
+      visibleWidgets?.let { set -> putString(KEY_VISIBLE_WIDGETS, set.joinToString(",") { it.name }) }
+      activeCustomWallpaperId?.let { putString(KEY_ACTIVE_CUSTOM_WALLPAPER_ID, it) }
       apply()
     }
   }
+
+  fun readIconStyle(context: Context): IconStyleMode {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_ICON_STYLE, null)
+    return IconStyleMode.entries.firstOrNull { it.name == raw } ?: IconStyleMode.DEFAULT
+  }
+
+  fun readIconTint(context: Context): IconTintOption {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_ICON_TINT, null)
+    return IconTintOption.entries.firstOrNull { it.name == raw } ?: IconTintOption.ORIGINAL
+  }
+
+  fun readIconSize(context: Context): IconSizePreset {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_ICON_SIZE, null)
+    return IconSizePreset.entries.firstOrNull { it.name == raw } ?: IconSizePreset.STANDARD
+  }
+
+  fun readGlassBlurDp(context: Context): Float =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat(KEY_GLASS_BLUR_DP, 28f)
+
+  fun readPlainSurfaceMode(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_PLAIN_SURFACE, false)
+
+  fun readWallpaperBlurDp(context: Context): Float =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat(KEY_WALLPAPER_BLUR_DP, 0f)
+
+  fun readWallpaperDimAmount(context: Context): Float =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat(KEY_WALLPAPER_DIM, 0f)
+
+  fun readWallpaperParallax(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_WALLPAPER_PARALLAX, true)
+
+  fun readShowHomeLabels(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_SHOW_HOME_LABELS, true)
+
+  fun readVisibleWidgets(context: Context): Set<WidgetType> {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_VISIBLE_WIDGETS, null)
+      ?: return setOf(WidgetType.WEATHER, WidgetType.CALENDAR)
+    return raw.split(',').mapNotNull { name -> WidgetType.entries.firstOrNull { it.name == name } }.toSet()
+  }
+
+  fun readActiveCustomWallpaperId(context: Context): String? =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_ACTIVE_CUSTOM_WALLPAPER_ID, null)
 
   // ---- Persisted ordering (home pages, widgets, App Library categories) ----
 
@@ -156,6 +255,8 @@ object SystemDeviceRepository {
     context: Context,
     preset: WallpaperPreset,
     custom: ImageBitmap?,
+    blurDp: Float = 0f,
+    dimAmount: Float = 0f,
   ): Boolean =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -169,7 +270,7 @@ object SystemDeviceRepository {
         val cap = if (longSide > 2400f) 2400f / longSide else 1f
         val w = (dm.widthPixels * cap).roundToInt().coerceAtLeast(2)
         val h = (dm.heightPixels * cap).roundToInt().coerceAtLeast(2)
-        val bmp = renderWallpaperBitmap(context, preset, custom, w, h)
+        val bmp = renderWallpaperBitmap(context, preset, custom, w, h, blurDp, dimAmount)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
           wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
         } else {
@@ -180,13 +281,15 @@ object SystemDeviceRepository {
       }.getOrDefault(false)
     }
 
-  /** Renders a preset (or the picked photo) to exactly [w] x [h], centre-cropped. */
+  /** Renders a preset (or the picked photo) to exactly [w] x [h], centre-cropped with optional blur & dim. */
   private fun renderWallpaperBitmap(
     context: Context,
     preset: WallpaperPreset,
     custom: ImageBitmap?,
     w: Int,
     h: Int,
+    blurDp: Float,
+    dimAmount: Float,
   ): Bitmap {
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
@@ -226,7 +329,24 @@ object SystemDeviceRepository {
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
       }
     }
-    return out
+
+    val blurred =
+      if (blurDp > 1f) {
+        val factor = (1f + blurDp * 0.45f).coerceIn(2f, 20f)
+        val tinyW = (w / factor).roundToInt().coerceAtLeast(16)
+        val tinyH = (h / factor).roundToInt().coerceAtLeast(16)
+        val down = Bitmap.createScaledBitmap(out, tinyW, tinyH, true)
+        Bitmap.createScaledBitmap(down, w, h, true)
+      } else {
+        out
+      }
+
+    if (dimAmount > 0.01f) {
+      val c = Canvas(blurred)
+      val alpha = (dimAmount.coerceIn(0f, 0.75f) * 255f).roundToInt()
+      c.drawColor(AndroidColor.argb(alpha, 9, 12, 20))
+    }
+    return blurred
   }
 
   fun readSavedWallpaperPreset(context: Context): String? =
@@ -239,6 +359,9 @@ object SystemDeviceRepository {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_EDGE_OVERLAY, false)
 
   suspend fun savePickedWallpaperFromUri(context: Context, uri: Uri): ImageBitmap? =
+    saveWallpaperEntryFromUri(context, uri)?.bitmap
+
+  suspend fun saveWallpaperEntryFromUri(context: Context, uri: Uri): CustomWallpaperEntry? =
     withContext(Dispatchers.IO) {
       runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->
@@ -261,18 +384,69 @@ object SystemDeviceRepository {
             } else {
               raw
             }
-          val outFile = File(context.filesDir, CUSTOM_WALLPAPER_FILE)
-          FileOutputStream(outFile).use { fos ->
+          val galleryDir = File(context.filesDir, WALLPAPER_GALLERY_DIR).apply { mkdirs() }
+          val ts = System.currentTimeMillis()
+          val entryId = "wp_$ts"
+          val galleryFile = File(galleryDir, "$entryId.jpg")
+          FileOutputStream(galleryFile).use { fos ->
             scaled.compress(Bitmap.CompressFormat.JPEG, 92, fos)
           }
-          scaled.asImageBitmap()
+          val legacyFile = File(context.filesDir, CUSTOM_WALLPAPER_FILE)
+          FileOutputStream(legacyFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+          }
+          CustomWallpaperEntry(
+            id = entryId,
+            filePath = galleryFile.absolutePath,
+            bitmap = scaled.asImageBitmap(),
+            addedAtMillis = ts,
+          )
         }
       }.getOrNull()
     }
 
+  suspend fun loadCustomWallpaperGallery(context: Context): List<CustomWallpaperEntry> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val dir = File(context.filesDir, WALLPAPER_GALLERY_DIR)
+        if (!dir.exists()) return@runCatching emptyList()
+        dir.listFiles { f -> f.isFile && (f.name.endsWith(".jpg") || f.name.endsWith(".png")) }
+          .orEmpty()
+          .sortedByDescending { it.lastModified() }
+          .mapNotNull { file ->
+            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@mapNotNull null
+            CustomWallpaperEntry(
+              id = file.nameWithoutExtension,
+              filePath = file.absolutePath,
+              bitmap = bmp.asImageBitmap(),
+              addedAtMillis = file.lastModified(),
+            )
+          }
+      }.getOrDefault(emptyList())
+    }
+
+  suspend fun loadWallpaperEntryFullBitmap(filePath: String): ImageBitmap? =
+    withContext(Dispatchers.IO) {
+      runCatching { BitmapFactory.decodeFile(filePath)?.asImageBitmap() }.getOrNull()
+    }
+
+  suspend fun deleteCustomWallpaperEntry(context: Context, entry: CustomWallpaperEntry) {
+    withContext(Dispatchers.IO) {
+      runCatching { File(entry.filePath).delete() }
+    }
+  }
+
   suspend fun loadSavedCustomWallpaper(context: Context): ImageBitmap? =
     withContext(Dispatchers.IO) {
       runCatching {
+        val activeId = readActiveCustomWallpaperId(context)
+        if (activeId != null) {
+          val activeFile = File(File(context.filesDir, WALLPAPER_GALLERY_DIR), "$activeId.jpg")
+          if (activeFile.exists()) {
+            return@runCatching BitmapFactory.decodeFile(activeFile.absolutePath)?.asImageBitmap()
+          }
+        }
         val file = File(context.filesDir, CUSTOM_WALLPAPER_FILE)
         if (!file.exists()) return@withContext null
         BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
@@ -617,6 +791,181 @@ object SystemDeviceRepository {
     return if (pct in 1..100) pct else 100
   }
 
+  fun isHotspotEnabled(context: Context): Boolean {
+    val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val apOn = runCatching {
+      val method = wm?.javaClass?.getMethod("isWifiApEnabled")
+      (method?.invoke(wm) as? Boolean) == true
+    }.getOrDefault(false)
+    if (apOn) return true
+
+    return runCatching {
+      val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
+      ifaces.toList().any { iface ->
+        iface.isUp &&
+          !iface.isLoopback &&
+          (iface.name.startsWith("ap") ||
+            iface.name.startsWith("softap") ||
+            iface.name.startsWith("swlan") ||
+            iface.name == "wlan1")
+      }
+    }.getOrDefault(false)
+  }
+
+  fun openHotspotSettings(context: Context) {
+    val candidates =
+      listOf(
+        Intent("android.settings.TETHER_SETTINGS"),
+        Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.TetherSettings")),
+        Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.AllInOneTetherSettings")),
+        Intent(Settings.ACTION_WIRELESS_SETTINGS),
+      )
+    launchFirstResolvable(context, candidates)
+  }
+
+  fun isDoNotDisturbEnabled(context: Context): Boolean {
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    return runCatching {
+      nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+    }.getOrDefault(false)
+  }
+
+  fun toggleDoNotDisturb(context: Context): Boolean {
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    if (!nm.isNotificationPolicyAccessGranted) {
+      val intents =
+        listOf(
+          Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+          Intent("android.settings.ZEN_MODE_SETTINGS"),
+        )
+      launchFirstResolvable(context, intents)
+      return isDoNotDisturbEnabled(context)
+    }
+    val nextFilter =
+      if (isDoNotDisturbEnabled(context)) {
+        NotificationManager.INTERRUPTION_FILTER_ALL
+      } else {
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY
+      }
+    runCatching { nm.setInterruptionFilter(nextFilter) }
+    return isDoNotDisturbEnabled(context)
+  }
+
+  fun openDoNotDisturbSettings(context: Context) {
+    launchFirstResolvable(
+      context,
+      listOf(
+        Intent("android.settings.ZEN_MODE_SETTINGS"),
+        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+        Intent(Settings.ACTION_SOUND_SETTINGS),
+      ),
+    )
+  }
+
+  fun isCastActive(context: Context): Boolean {
+    val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+    val hasPresentation = runCatching {
+      dm?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)?.isNotEmpty() == true
+    }.getOrDefault(false)
+    if (hasPresentation) return true
+
+    return runCatching {
+      val mr = context.getSystemService(Context.MEDIA_ROUTER_SERVICE) as? android.media.MediaRouter
+      val selected = mr?.getSelectedRoute(android.media.MediaRouter.ROUTE_TYPE_LIVE_VIDEO)
+      selected != null && selected != mr.defaultRoute
+    }.getOrDefault(false)
+  }
+
+  fun openCastSettings(context: Context) {
+    launchFirstResolvable(
+      context,
+      listOf(
+        Intent(Settings.ACTION_CAST_SETTINGS),
+        Intent("android.settings.WIFI_DISPLAY_SETTINGS"),
+        Intent(Settings.ACTION_SETTINGS),
+      ),
+    )
+  }
+
+  fun isDrivingModeActive(context: Context): Boolean {
+    val ui = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    return runCatching { ui?.currentModeType == Configuration.UI_MODE_TYPE_CAR }.getOrDefault(false)
+  }
+
+  fun openDrivingMode(context: Context) {
+    val pm = context.packageManager
+    val candidates =
+      mutableListOf(
+        Intent("com.google.android.gms.carsetup.DRIVING_MODE_SETTINGS"),
+        Intent("com.google.android.location.settings.DRIVING_MODE_SETTINGS"),
+        Intent("android.settings.DRIVING_MODE_SETTINGS"),
+        Intent().setComponent(
+          ComponentName(
+            "com.google.android.gms",
+            "com.google.android.gms.carsetup.drivingmode.settings.DrivingModeSettingsActivity",
+          ),
+        ),
+        Intent().setComponent(
+          ComponentName(
+            "com.android.settings",
+            "com.android.settings.connecteddevice.PreviouslyConnectedDeviceDashboardFragment",
+          ),
+        ),
+      )
+    pm.getLaunchIntentForPackage("com.google.android.projection.gearhead")?.let { candidates.add(it) }
+    candidates.add(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+    launchFirstResolvable(context, candidates)
+  }
+
+  fun openQuickShare(context: Context) {
+    val candidates =
+      listOf(
+        Intent("com.google.android.gms.nearby.sharing.SETTINGS"),
+        Intent("com.google.android.gms.SHARE_NEARBY"),
+        Intent().setComponent(
+          ComponentName(
+            "com.google.android.gms",
+            "com.google.android.gms.nearby.sharing.ReceiveSurfaceActivity",
+          ),
+        ),
+        Intent().setComponent(
+          ComponentName(
+            "com.google.android.gms",
+            "com.google.android.gms.nearby.sharing.SettingsActivity",
+          ),
+        ),
+        Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+      )
+    launchFirstResolvable(context, candidates)
+  }
+
+  fun isBatterySaverEnabled(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return runCatching { pm.isPowerSaveMode }.getOrDefault(false)
+  }
+
+  fun openBatterySaverSettings(context: Context) {
+    launchFirstResolvable(
+      context,
+      listOf(
+        Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS),
+        Intent(Intent.ACTION_POWER_USAGE_SUMMARY),
+        Intent(Settings.ACTION_SETTINGS),
+      ),
+    )
+  }
+
+  private fun launchFirstResolvable(context: Context, intents: List<Intent>): Boolean {
+    val pm = context.packageManager
+    for (intent in intents) {
+      val copy = Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      if (copy.resolveActivity(pm) != null) {
+        if (runCatching { context.startActivity(copy) }.isSuccess) return true
+      }
+    }
+    return false
+  }
+
   fun isMusicActive(context: Context): Boolean {
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
     return runCatching { audio.isMusicActive }.getOrDefault(false)
@@ -955,4 +1304,131 @@ object SystemDeviceRepository {
       95, 96, 99 -> "Thunderstorm"
       else -> "Clear"
     }
+
+  fun isBatteryCharging(context: Context): Boolean {
+    val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return false
+    return runCatching { bm.isCharging }.getOrDefault(false)
+  }
+
+  fun buildUninstallIntent(packageName: String): Intent =
+    Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+  suspend fun loadUpcomingCalendarEvents(context: Context): CalendarAgendaSnapshot =
+    withContext(Dispatchers.IO) {
+      if (!hasCalendarPermission(context)) {
+        return@withContext CalendarAgendaSnapshot(hasPermission = false, scope = CalendarDayScope.NONE)
+      }
+      val now = System.currentTimeMillis()
+      val todayCal = Calendar.getInstance().apply { timeInMillis = now }
+      val todayStart =
+        (todayCal.clone() as Calendar).apply {
+          set(Calendar.HOUR_OF_DAY, 0)
+          set(Calendar.MINUTE, 0)
+          set(Calendar.SECOND, 0)
+          set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+      val todayEnd =
+        (todayCal.clone() as Calendar).apply {
+          set(Calendar.HOUR_OF_DAY, 23)
+          set(Calendar.MINUTE, 59)
+          set(Calendar.SECOND, 59)
+          set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+
+      val todayEvents = queryCalendarRange(context, todayStart, todayEnd, filterExpiredBefore = now)
+      if (todayEvents.isNotEmpty()) {
+        return@withContext CalendarAgendaSnapshot(
+          hasPermission = true,
+          scope = CalendarDayScope.TODAY,
+          events = todayEvents,
+        )
+      }
+
+      val tomorrowStart = todayEnd + 1L
+      val tomorrowEnd = tomorrowStart + 24L * 60L * 60L * 1000L - 1L
+      val tomorrowEvents = queryCalendarRange(context, tomorrowStart, tomorrowEnd, filterExpiredBefore = null)
+      if (tomorrowEvents.isNotEmpty()) {
+        return@withContext CalendarAgendaSnapshot(
+          hasPermission = true,
+          scope = CalendarDayScope.TOMORROW,
+          events = tomorrowEvents,
+        )
+      }
+
+      CalendarAgendaSnapshot(
+        hasPermission = true,
+        scope = CalendarDayScope.NONE,
+        events = emptyList(),
+      )
+    }
+
+  private fun queryCalendarRange(
+    context: Context,
+    startMs: Long,
+    endMs: Long,
+    filterExpiredBefore: Long?,
+  ): List<CalendarEvent> {
+    val projection =
+      arrayOf(
+        CalendarContract.Instances.EVENT_ID,
+        CalendarContract.Instances.TITLE,
+        CalendarContract.Instances.BEGIN,
+        CalendarContract.Instances.END,
+        CalendarContract.Instances.ALL_DAY,
+        CalendarContract.Instances.EVENT_LOCATION,
+        CalendarContract.Instances.DISPLAY_COLOR,
+        CalendarContract.Instances.SELF_ATTENDEE_STATUS,
+      )
+    val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    val palette = listOf(Color(0xFF38BDF8), Color(0xFF34C759), Color(0xFFFF9F0A), Color(0xFFA855F7))
+    val results = mutableListOf<CalendarEvent>()
+    runCatching {
+      CalendarContract.Instances.query(
+        context.contentResolver,
+        projection,
+        startMs,
+        endMs,
+      )?.use { cursor ->
+        val idxId = cursor.getColumnIndex(CalendarContract.Instances.EVENT_ID)
+        val idxTitle = cursor.getColumnIndex(CalendarContract.Instances.TITLE)
+        val idxBegin = cursor.getColumnIndex(CalendarContract.Instances.BEGIN)
+        val idxEnd = cursor.getColumnIndex(CalendarContract.Instances.END)
+        val idxAllDay = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
+        val idxLoc = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
+        val idxColor = cursor.getColumnIndex(CalendarContract.Instances.DISPLAY_COLOR)
+        val idxStatus = cursor.getColumnIndex(CalendarContract.Instances.SELF_ATTENDEE_STATUS)
+        while (cursor.moveToNext()) {
+          val status = if (idxStatus >= 0) cursor.getInt(idxStatus) else 0
+          if (status == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED) continue
+          val begin = if (idxBegin >= 0) cursor.getLong(idxBegin) else startMs
+          val end = if (idxEnd >= 0) cursor.getLong(idxEnd) else begin
+          val allDay = idxAllDay >= 0 && cursor.getInt(idxAllDay) == 1
+          if (filterExpiredBefore != null && !allDay && end <= filterExpiredBefore) continue
+          val title = (if (idxTitle >= 0) cursor.getString(idxTitle) else null)?.trim().orEmpty()
+          if (title.isEmpty()) continue
+          val loc = (if (idxLoc >= 0) cursor.getString(idxLoc) else null).orEmpty()
+          val rawColor = if (idxColor >= 0) cursor.getInt(idxColor) else 0
+          val accent =
+            if (rawColor != 0) Color(rawColor)
+            else palette[results.size % palette.size]
+          val rangeText =
+            if (allDay) "All day"
+            else timeFmt.format(Date(begin))
+          val evId = if (idxId >= 0) cursor.getLong(idxId).toString() else "${begin}_${results.size}"
+          results.add(
+            CalendarEvent(
+              id = "${evId}_$begin",
+              title = title,
+              timeRange = rangeText,
+              location = loc,
+              accentColor = accent,
+            ),
+          )
+        }
+      }
+    }
+    return results.distinctBy { "${it.title}_${it.timeRange}" }
+  }
 }

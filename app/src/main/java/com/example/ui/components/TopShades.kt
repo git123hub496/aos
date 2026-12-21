@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,29 +29,35 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AirplanemodeActive
-import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Calculate
-import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -113,7 +120,13 @@ fun QuickControlShadeOverlay(
   onLaunchTimer: () -> Unit,
   onLaunchCalculator: () -> Unit,
   onToggleScreenRecord: () -> Unit,
-  onToggleFocusMode: () -> Unit,
+  onToggleDoNotDisturb: () -> Unit,
+  onOpenHotspotSettings: () -> Unit = {},
+  onOpenCastSettings: () -> Unit = {},
+  onOpenQuickShare: () -> Unit = {},
+  onOpenDrivingMode: () -> Unit = {},
+  onOpenBatterySaver: () -> Unit = {},
+  onOpenSystemSettings: () -> Unit = {},
   onToggleTheme: () -> Unit,
   onToggleEdgeOverlay: () -> Unit,
   onRequestDefaultHome: () -> Unit,
@@ -176,7 +189,32 @@ fun QuickControlShadeOverlay(
           bottom = navBottom + 24.dp,
         ),
   ) {
-    Column(
+    QuickControlContent(
+      state = state,
+      onOpenAirplaneSettings = onOpenAirplaneSettings,
+      onOpenCellularSettings = onOpenCellularSettings,
+      onOpenWifiSettings = onOpenWifiSettings,
+      onOpenBluetoothSettings = onOpenBluetoothSettings,
+      onTogglePlayPause = onTogglePlayPause,
+      onSkipNext = onSkipNext,
+      onSkipPrev = onSkipPrev,
+      onBrightnessChange = onBrightnessChange,
+      onVolumeChange = onVolumeChange,
+      onToggleFlashlight = onToggleFlashlight,
+      onLaunchTimer = onLaunchTimer,
+      onLaunchCalculator = onLaunchCalculator,
+      onToggleScreenRecord = onToggleScreenRecord,
+      onToggleDoNotDisturb = onToggleDoNotDisturb,
+      onOpenHotspotSettings = onOpenHotspotSettings,
+      onOpenCastSettings = onOpenCastSettings,
+      onOpenQuickShare = onOpenQuickShare,
+      onOpenDrivingMode = onOpenDrivingMode,
+      onOpenBatterySaver = onOpenBatterySaver,
+      onOpenSystemSettings = onOpenSystemSettings,
+      onToggleTheme = onToggleTheme,
+      onToggleEdgeOverlay = onToggleEdgeOverlay,
+      onRequestDefaultHome = onRequestDefaultHome,
+      onRequestMediaAccess = onRequestMediaAccess,
       modifier =
         Modifier
           .fillMaxWidth()
@@ -186,18 +224,62 @@ fun QuickControlShadeOverlay(
             translationY = (1f - p) * -110f
             scaleX = 0.94f + 0.06f * p
             scaleY = 0.94f + 0.06f * p
-          }
-          .clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = {},
-          ),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
+          },
+    )
+  }
+  }
+}
+
+@Composable
+fun QuickControlContent(
+  state: LuminaUiState,
+  onOpenAirplaneSettings: () -> Unit,
+  onOpenCellularSettings: () -> Unit,
+  onOpenWifiSettings: () -> Unit,
+  onOpenBluetoothSettings: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onSkipNext: () -> Unit,
+  onSkipPrev: () -> Unit,
+  onBrightnessChange: (Float) -> Unit,
+  onVolumeChange: (Float) -> Unit,
+  onToggleFlashlight: () -> Unit,
+  onLaunchTimer: () -> Unit,
+  onLaunchCalculator: () -> Unit,
+  onToggleScreenRecord: () -> Unit,
+  onToggleDoNotDisturb: () -> Unit,
+  onOpenHotspotSettings: () -> Unit = {},
+  onOpenCastSettings: () -> Unit = {},
+  onOpenQuickShare: () -> Unit = {},
+  onOpenDrivingMode: () -> Unit = {},
+  onOpenBatterySaver: () -> Unit = {},
+  onOpenSystemSettings: () -> Unit = {},
+  onToggleTheme: () -> Unit,
+  onToggleEdgeOverlay: () -> Unit,
+  onRequestDefaultHome: () -> Unit,
+  onRequestMediaAccess: () -> Unit = {},
+  modifier: Modifier = Modifier,
+) {
+  BoxWithConstraints(modifier = modifier) {
+    val fitFullScreen = maxHeight >= 450.dp && maxHeight != Dp.Infinity
+    val rowSpacing = if (fitFullScreen && maxHeight < 560.dp) 8.dp else 10.dp
+    val colModifier =
+      if (fitFullScreen) {
+        Modifier.fillMaxSize()
+      } else {
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+      }
+
+    Column(
+      modifier = colModifier,
+      verticalArrangement = Arrangement.spacedBy(rowSpacing),
     ) {
-      // Top row: 2x2 Connectivity Cluster + 2x2 Now Playing Card
+      // Row 1: 2x2 Connectivity Cluster + 2x2 Now Playing Card
       Row(
-        modifier = Modifier.fillMaxWidth().height(164.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .then(if (fitFullScreen) Modifier.weight(1.42f) else Modifier.height(148.dp)),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         LiquidGlassSurface(
           modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -205,7 +287,7 @@ fun QuickControlShadeOverlay(
           blurRadius = 24.dp,
         ) {
           Column(
-            modifier = Modifier.fillMaxSize().padding(14.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
           ) {
             Row(
@@ -259,17 +341,17 @@ fun QuickControlShadeOverlay(
           blurRadius = 24.dp,
         ) {
           Column(
-            modifier = Modifier.fillMaxSize().padding(14.dp),
+            modifier = Modifier.fillMaxSize().padding(10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
           ) {
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               Box(
                 modifier =
                   Modifier
-                    .size(40.dp)
+                    .size(34.dp)
                     .clip(LuminaSquircleShape)
                     .background(Brush.linearGradient(listOf(LuminaBlue, LuminaIndigo))),
                 contentAlignment = Alignment.Center,
@@ -278,7 +360,7 @@ fun QuickControlShadeOverlay(
                   imageVector = Icons.Rounded.MusicNote,
                   contentDescription = "Media",
                   tint = Color.White,
-                  modifier = Modifier.size(20.dp),
+                  modifier = Modifier.size(18.dp),
                 )
               }
               val np = state.nowPlaying
@@ -286,13 +368,13 @@ fun QuickControlShadeOverlay(
                 when {
                   np != null -> np.title
                   state.isMusicPlaying -> "Audio is playing"
-                  else -> "Nothing is playing right now"
+                  else -> "Nothing playing"
                 }
               val subtitle =
                 when {
                   np != null -> np.artist
-                  state.isMusicPlaying && !state.mediaAccessGranted -> "Allow media access to see what"
-                  !state.mediaAccessGranted -> "Tap to allow media access"
+                  state.isMusicPlaying && !state.mediaAccessGranted -> "Allow media access"
+                  !state.mediaAccessGranted -> "Tap for media access"
                   else -> ""
                 }
               Column(
@@ -310,7 +392,7 @@ fun QuickControlShadeOverlay(
                   text = title,
                   style = MaterialTheme.typography.titleMedium.copy(
                     color = Color.White,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                   ),
                   maxLines = 2,
@@ -321,7 +403,7 @@ fun QuickControlShadeOverlay(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium.copy(
                       color = Color.White.copy(alpha = 0.68f),
-                      fontSize = 12.sp,
+                      fontSize = 11.sp,
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -353,10 +435,13 @@ fun QuickControlShadeOverlay(
         }
       }
 
-      // Middle row: Real Device Brightness & Media Volume Sliders + Quick Action Tiles
+      // Row 2: Real Device Brightness & Media Volume Sliders + 2x2 Quick Action Tiles
       Row(
-        modifier = Modifier.fillMaxWidth().height(176.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .then(if (fitFullScreen) Modifier.weight(1.42f) else Modifier.height(152.dp)),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         VerticalGlassSlider(
           value = state.brightness,
@@ -369,7 +454,7 @@ fun QuickControlShadeOverlay(
         VerticalGlassSlider(
           value = state.volume,
           minValue = 0f,
-          icon = Icons.Rounded.VolumeUp,
+          icon = Icons.AutoMirrored.Rounded.VolumeUp,
           label = "${(state.volume * 100).roundToInt()}%",
           onValueChange = onVolumeChange,
           modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_volume_slider"),
@@ -377,11 +462,11 @@ fun QuickControlShadeOverlay(
 
         Column(
           modifier = Modifier.weight(2f).fillMaxHeight(),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
+          verticalArrangement = Arrangement.spacedBy(rowSpacing),
         ) {
           Row(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             QuickControlTile(
               icon = Icons.Rounded.FlashlightOn,
@@ -402,7 +487,7 @@ fun QuickControlShadeOverlay(
           }
           Row(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             QuickControlTile(
               icon = Icons.Rounded.Calculate,
@@ -424,99 +509,97 @@ fun QuickControlShadeOverlay(
         }
       }
 
-      // Focus Mode + Daylight/Midnight Theme Toggle
+      // Row 3: Connectivity & Sharing Quick Tiles
       Row(
-        modifier = Modifier.fillMaxWidth().height(72.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .then(if (fitFullScreen) Modifier.weight(0.66f) else Modifier.height(68.dp)),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        LiquidGlassSurface(
-          modifier =
-            Modifier
-              .weight(1f)
-              .fillMaxHeight()
-              .testTag("cc_focus")
-              .clickable(onClick = onToggleFocusMode),
-          shape = LuminaSquircleShape,
-          blurRadius = 24.dp,
-          tintColor = if (state.focusMode) LuminaIndigo else null,
-        ) {
-          Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .size(40.dp)
-                  .clip(CircleShape)
-                  .background(if (state.focusMode) LuminaIndigo else Color.White.copy(alpha = 0.16f)),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(Icons.Rounded.Bedtime, contentDescription = "Focus mode", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-            Column {
-              Text(
-                text = "Focus",
-                style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
-              )
-              Text(
-                text = if (state.focusMode) "Silenced" else "Off",
-                style = MaterialTheme.typography.labelMedium.copy(color = Color.White.copy(alpha = 0.72f)),
-              )
-            }
-          }
-        }
-
-        LiquidGlassSurface(
-          modifier =
-            Modifier
-              .weight(1f)
-              .fillMaxHeight()
-              .testTag("cc_theme_toggle")
-              .clickable(onClick = onToggleTheme),
-          shape = LuminaSquircleShape,
-          blurRadius = 24.dp,
-          tintColor = if (!state.isMidnightMode) LuminaOrange.copy(alpha = 0.55f) else null,
-        ) {
-          Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .size(40.dp)
-                  .clip(CircleShape)
-                  .background(if (state.isMidnightMode) Color.White.copy(alpha = 0.16f) else LuminaOrange),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = if (state.isMidnightMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                contentDescription = "Appearance mode",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-            Column {
-              Text(
-                text = if (state.isMidnightMode) "Midnight" else "Daylight",
-                style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
-              )
-              Text(
-                text = "Glass Theme",
-                style = MaterialTheme.typography.labelMedium.copy(color = Color.White.copy(alpha = 0.72f)),
-              )
-            }
-          }
-        }
+        QuickControlTile(
+          icon = Icons.Rounded.WifiTethering,
+          label = "Hotspot",
+          active = state.hotspotEnabled,
+          activeColor = LuminaEmerald,
+          onClick = onOpenHotspotSettings,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_hotspot"),
+        )
+        QuickControlTile(
+          icon = Icons.Rounded.Cast,
+          label = "Cast",
+          active = state.castActive,
+          activeColor = LuminaBlue,
+          onClick = onOpenCastSettings,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_cast"),
+        )
+        QuickControlTile(
+          icon = Icons.Rounded.Share,
+          label = "Share",
+          active = false,
+          activeColor = LuminaBlue,
+          onClick = onOpenQuickShare,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_quick_share"),
+        )
+        QuickControlTile(
+          icon = Icons.Rounded.DirectionsCar,
+          label = "Driving",
+          active = state.drivingModeActive,
+          activeColor = LuminaBlue,
+          onClick = onOpenDrivingMode,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_driving_mode"),
+        )
       }
 
-      // System Launcher Controls: Global Top-Edge Overlay & Default Home App
+      // Row 4: Device Modes, Appearance & Settings
       Row(
-        modifier = Modifier.fillMaxWidth().height(72.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .then(if (fitFullScreen) Modifier.weight(0.66f) else Modifier.height(68.dp)),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        QuickControlTile(
+          icon = Icons.Rounded.BatterySaver,
+          label = "Saver ${state.batteryPercent}%",
+          active = state.batterySaverEnabled,
+          activeColor = LuminaOrange,
+          onClick = onOpenBatterySaver,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_battery_saver"),
+        )
+        QuickControlTile(
+          icon = Icons.Rounded.DoNotDisturbOn,
+          label = "DND",
+          active = state.doNotDisturbEnabled,
+          activeColor = LuminaIndigo,
+          onClick = onToggleDoNotDisturb,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_dnd"),
+        )
+        QuickControlTile(
+          icon = if (state.isMidnightMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+          label = if (state.isMidnightMode) "Midnight" else "Daylight",
+          active = !state.isMidnightMode,
+          activeColor = LuminaOrange,
+          onClick = onToggleTheme,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_theme_toggle"),
+        )
+        QuickControlTile(
+          icon = Icons.Rounded.Settings,
+          label = "Settings",
+          active = false,
+          activeColor = LuminaBlue,
+          onClick = onOpenSystemSettings,
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("cc_settings"),
+        )
+      }
+
+      // Row 5: System Launcher Controls: Global Top-Edge Overlay & Default Home App
+      Row(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .then(if (fitFullScreen) Modifier.weight(0.60f) else Modifier.height(64.dp)),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         LiquidGlassSurface(
           modifier =
@@ -530,29 +613,32 @@ fun QuickControlShadeOverlay(
           tintColor = if (state.edgeOverlayEnabled) LuminaBlue else null,
         ) {
           Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Box(
               modifier =
                 Modifier
-                  .size(40.dp)
+                  .size(36.dp)
                   .clip(CircleShape)
                   .background(if (state.edgeOverlayEnabled) LuminaBlue else Color.White.copy(alpha = 0.16f)),
               contentAlignment = Alignment.Center,
             ) {
-              Icon(Icons.Rounded.Layers, contentDescription = "Global Edge Shade", tint = Color.White, modifier = Modifier.size(20.dp))
+              Icon(Icons.Rounded.Layers, contentDescription = "Global Edge Shade", tint = Color.White, modifier = Modifier.size(18.dp))
             }
             Column {
               Text(
-                text = "Control Center",
-                style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
+                text = "aOS Shades",
+                style = MaterialTheme.typography.titleSmall.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
               Text(
                 text = if (state.edgeOverlayEnabled) "Over all apps" else "Tap to enable",
-                style = MaterialTheme.typography.labelMedium.copy(color = Color.White.copy(alpha = 0.72f)),
+                style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.72f)),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
           }
@@ -570,36 +656,38 @@ fun QuickControlShadeOverlay(
           tintColor = if (state.isDefaultHomeApp) LuminaEmerald else null,
         ) {
           Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Box(
               modifier =
                 Modifier
-                  .size(40.dp)
+                  .size(36.dp)
                   .clip(CircleShape)
                   .background(if (state.isDefaultHomeApp) LuminaEmerald else Color.White.copy(alpha = 0.16f)),
               contentAlignment = Alignment.Center,
             ) {
-              Icon(Icons.Rounded.Home, contentDescription = "Default Home App", tint = Color.White, modifier = Modifier.size(20.dp))
+              Icon(Icons.Rounded.Home, contentDescription = "Default Home App", tint = Color.White, modifier = Modifier.size(18.dp))
             }
             Column {
               Text(
                 text = "Home App",
-                style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleSmall.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
               Text(
                 text = if (state.isDefaultHomeApp) "Default" else "Set Default",
-                style = MaterialTheme.typography.labelMedium.copy(color = Color.White.copy(alpha = 0.72f)),
+                style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.72f)),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
           }
         }
       }
     }
-  }
   }
 }
 
@@ -615,7 +703,7 @@ private fun ConnectivityOrbButton(
   Box(
     modifier =
       modifier
-        .size(56.dp)
+        .size(48.dp)
         .clip(CircleShape)
         .background(if (active) activeColor else Color.White.copy(alpha = 0.14f))
         .border(1.dp, Color.White.copy(alpha = if (active) 0.48f else 0.16f), CircleShape)
@@ -626,7 +714,7 @@ private fun ConnectivityOrbButton(
       imageVector = icon,
       contentDescription = label,
       tint = Color.White,
-      modifier = Modifier.size(24.dp),
+      modifier = Modifier.size(22.dp),
     )
   }
 }
@@ -729,6 +817,9 @@ private fun QuickControlTile(
           color = Color.White.copy(alpha = 0.90f),
           fontWeight = FontWeight.Medium,
         ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(horizontal = 6.dp),
       )
     }
   }

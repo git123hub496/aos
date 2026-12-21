@@ -1,5 +1,6 @@
 package com.example.ui.home
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,19 +21,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.ui.theme.LuminaMotion
-import androidx.compose.animation.core.animateFloatAsState
+import kotlin.math.hypot
 
 /**
- * A grid whose items can be picked up with a long press and dragged to a new position. The other
- * items glide out of the way while you drag (the grid reflows live, like iOS), the picked-up item
- * follows the finger and lifts slightly.
+ * A grid whose items can be picked up with a long press and dragged to a new position. Other
+ * items glide and reflow automatically around widgets and apps while dragging.
  *
- * [onMove] is called with layout indices each time the dragged item crosses another item;
- * [onDragEnd] when the finger lifts (a good moment to persist the new order).
+ * When [onItemLongPress] is supplied, holding an item without dragging triggers [onItemLongPress]
+ * (e.g. to open the context menu), and sliding past 14.dp invokes [onDragBegin] and begins live
+ * drag-and-drop reordering.
  */
 @Composable
 fun <T : Any> ReorderableGrid(
@@ -47,10 +49,14 @@ fun <T : Any> ReorderableGrid(
   verticalSpacing: Dp = 12.dp,
   userScrollEnabled: Boolean = false,
   spanOf: (T) -> Int = { 1 },
+  onItemLongPress: ((T, Int) -> Unit)? = null,
+  onDragBegin: (() -> Unit)? = null,
   state: LazyGridState = rememberLazyGridState(),
   itemContent: @Composable (item: T, dragging: Boolean) -> Unit,
 ) {
+  var pressedKey by remember { mutableStateOf<String?>(null) }
   var draggedKey by remember { mutableStateOf<String?>(null) }
+  var startPointer by remember { mutableStateOf(Offset.Zero) }
   var pointer by remember { mutableStateOf(Offset.Zero) }
   var grabOffset by remember { mutableStateOf(Offset.Zero) }
   var moveLock by remember { mutableStateOf(false) }
@@ -58,6 +64,9 @@ fun <T : Any> ReorderableGrid(
   val currentItems by rememberUpdatedState(items)
   val currentOnMove by rememberUpdatedState(onMove)
   val currentOnEnd by rememberUpdatedState(onDragEnd)
+  val currentOnLongPress by rememberUpdatedState(onItemLongPress)
+  val currentOnDragBegin by rememberUpdatedState(onDragBegin)
+  val dragThresholdPx = with(LocalDensity.current) { 14.dp.toPx() }
 
   // The list changed (our own move landed): allow the next swap.
   LaunchedEffect(items) { moveLock = false }
@@ -79,15 +88,34 @@ fun <T : Any> ReorderableGrid(
                   start.y >= info.offset.y && start.y <= info.offset.y + info.size.height
               }
             if (hit != null) {
-              draggedKey = hit.key as? String
+              val hitKey = hit.key as? String
+              pressedKey = hitKey
+              startPointer = start
               pointer = start
               grabOffset = Offset(start.x - hit.offset.x, start.y - hit.offset.y)
+              val item = currentItems.getOrNull(hit.index)
+              if (currentOnLongPress != null && item != null) {
+                currentOnLongPress?.invoke(item, hit.index)
+              } else {
+                draggedKey = hitKey
+                currentOnDragBegin?.invoke()
+              }
             }
           },
           onDrag = { change, amount ->
-            val dk = draggedKey ?: return@detectDragGesturesAfterLongPress
+            val pk = pressedKey ?: return@detectDragGesturesAfterLongPress
             change.consume()
             pointer += amount
+            if (draggedKey == null) {
+              val movedDist = hypot(pointer.x - startPointer.x, pointer.y - startPointer.y)
+              if (movedDist >= dragThresholdPx) {
+                draggedKey = pk
+                currentOnDragBegin?.invoke()
+              } else {
+                return@detectDragGesturesAfterLongPress
+              }
+            }
+            val dk = draggedKey ?: return@detectDragGesturesAfterLongPress
             if (moveLock) return@detectDragGesturesAfterLongPress
             val infos = state.layoutInfo.visibleItemsInfo
             val dragged = infos.firstOrNull { it.key == dk } ?: return@detectDragGesturesAfterLongPress
@@ -107,12 +135,16 @@ fun <T : Any> ReorderableGrid(
             }
           },
           onDragEnd = {
+            val wasDragging = draggedKey != null
+            pressedKey = null
             draggedKey = null
-            currentOnEnd()
+            if (wasDragging) currentOnEnd()
           },
           onDragCancel = {
+            val wasDragging = draggedKey != null
+            pressedKey = null
             draggedKey = null
-            currentOnEnd()
+            if (wasDragging) currentOnEnd()
           },
         )
       },

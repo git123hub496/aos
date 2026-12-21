@@ -1,5 +1,7 @@
 package com.example.ui.home
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,23 +17,41 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.LocationOff
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NearMe
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Thunderstorm
 import androidx.compose.material.icons.rounded.WbCloudy
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -40,13 +60,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.model.AddedAndroidWidget
+import com.example.model.CalendarDayScope
 import com.example.state.LuminaUiState
 import com.example.ui.glass.LiquidGlassSurface
 import com.example.ui.glass.LuminaSquircleShape
 import com.example.ui.theme.LuminaAmber
+import com.example.ui.theme.LuminaBlue
 import com.example.ui.theme.LuminaCoral
+import com.example.ui.theme.LuminaCyan
+import com.example.ui.theme.LuminaEmerald
 import com.example.ui.theme.tabular
 import com.example.widgets.LauncherWidgetHostManager
+import kotlinx.coroutines.delay
+import java.util.Calendar
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun WeatherWidgetCard(
@@ -170,6 +198,7 @@ fun CalendarAgendaWidgetCard(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val snap = state.calendarSnapshot
   Column(
     modifier = modifier,
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -191,14 +220,34 @@ fun CalendarAgendaWidgetCard(
         verticalArrangement = Arrangement.SpaceBetween,
       ) {
         Column {
-          Text(
-            text = state.currentDateLabel,
-            style = MaterialTheme.typography.labelSmall.copy(
-              color = LuminaCoral,
-              fontWeight = FontWeight.Bold,
-              letterSpacing = 0.6.sp,
-            ),
-          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = state.currentDateLabel,
+              style = MaterialTheme.typography.labelSmall.copy(
+                color = LuminaCoral,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+              ),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            if (snap.hasPermission && snap.scope == CalendarDayScope.TOMORROW) {
+              Text(
+                text = "TOMORROW",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  color = LuminaCyan,
+                  fontSize = 9.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  letterSpacing = 0.5.sp,
+                ),
+              )
+            }
+          }
           Text(
             text = state.currentDayNumber,
             style = MaterialTheme.typography.displayMedium.tabular().copy(
@@ -209,46 +258,79 @@ fun CalendarAgendaWidgetCard(
           )
         }
 
-        if (state.calendarEvents.isEmpty()) {
-          Text(
-            text = "No Events Today",
-            style = MaterialTheme.typography.bodyMedium.copy(
-              color = Color.White.copy(alpha = 0.78f),
-            ),
-          )
-        } else {
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            state.calendarEvents.take(2).forEach { event ->
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                Box(
-                  modifier =
-                    Modifier
-                      .width(3.dp)
-                      .height(22.dp)
-                      .clip(CircleShape)
-                      .background(event.accentColor),
-                )
-                Column {
-                  Text(
-                    text = event.title,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                      color = Color.White,
-                      fontWeight = FontWeight.SemiBold,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        when {
+          !snap.hasPermission -> {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                text = "Allow Calendar",
+                style = MaterialTheme.typography.labelMedium.copy(
+                  color = Color.White,
+                  fontWeight = FontWeight.SemiBold,
+                ),
+              )
+              Text(
+                text = "Tap to show events",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  color = Color.White.copy(alpha = 0.72f),
+                ),
+              )
+            }
+          }
+          snap.scope == CalendarDayScope.NONE || snap.events.isEmpty() -> {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                text = "Nothing happening soon",
+                style = MaterialTheme.typography.labelMedium.copy(
+                  color = Color.White.copy(alpha = 0.90f),
+                  fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "Today & tomorrow clear",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  color = Color.White.copy(alpha = 0.64f),
+                  fontSize = 10.sp,
+                ),
+                maxLines = 1,
+              )
+            }
+          }
+          else -> {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              snap.events.take(2).forEach { event ->
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Box(
+                    modifier =
+                      Modifier
+                        .width(3.dp)
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .background(event.accentColor),
                   )
-                  Text(
-                    text = event.timeRange,
-                    style = MaterialTheme.typography.labelSmall.tabular().copy(
-                      color = Color.White.copy(alpha = 0.66f),
-                      fontSize = 10.sp,
-                    ),
-                    maxLines = 1,
-                  )
+                  Column {
+                    Text(
+                      text = event.title,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                      ),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = event.timeRange,
+                      style = MaterialTheme.typography.labelSmall.tabular().copy(
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 10.sp,
+                      ),
+                      maxLines = 1,
+                    )
+                  }
                 }
               }
             }
@@ -264,6 +346,372 @@ fun CalendarAgendaWidgetCard(
         shadow = Shadow(color = Color.Black.copy(alpha = 0.45f), blurRadius = 6f),
       ),
     )
+  }
+}
+
+@Composable
+fun ClockWidgetCard(
+  state: LuminaUiState,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(Unit) {
+    while (true) {
+      delay(1000L)
+      nowMillis = System.currentTimeMillis()
+    }
+  }
+  val cal = remember(nowMillis) { Calendar.getInstance().apply { timeInMillis = nowMillis } }
+  val hour = cal.get(Calendar.HOUR)
+  val minute = cal.get(Calendar.MINUTE)
+  val second = cal.get(Calendar.SECOND)
+
+  Column(
+    modifier = modifier,
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    LiquidGlassSurface(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .height(152.dp)
+          .testTag("widget_clock")
+          .clickable(onClick = onClick),
+      shape = LuminaSquircleShape,
+      blurRadius = 28.dp,
+    ) {
+      Box(modifier = Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(104.dp)) {
+          val radius = size.minDimension / 2f
+          val center = Offset(size.width / 2f, size.height / 2f)
+
+          drawCircle(
+            color = Color.White.copy(alpha = 0.14f),
+            radius = radius,
+            center = center,
+          )
+          drawCircle(
+            color = Color.White.copy(alpha = 0.36f),
+            radius = radius,
+            center = center,
+            style = Stroke(width = 1.4.dp.toPx()),
+          )
+
+          for (i in 0 until 12) {
+            val angleRad = Math.toRadians((i * 30 - 90).toDouble())
+            val innerR = radius * (if (i % 3 == 0) 0.78f else 0.85f)
+            val outerR = radius * 0.94f
+            drawLine(
+              color = Color.White.copy(alpha = if (i % 3 == 0) 0.90f else 0.45f),
+              start = Offset(
+                center.x + (cos(angleRad) * innerR).toFloat(),
+                center.y + (sin(angleRad) * innerR).toFloat(),
+              ),
+              end = Offset(
+                center.x + (cos(angleRad) * outerR).toFloat(),
+                center.y + (sin(angleRad) * outerR).toFloat(),
+              ),
+              strokeWidth = if (i % 3 == 0) 2.dp.toPx() else 1.dp.toPx(),
+              cap = StrokeCap.Round,
+            )
+          }
+
+          val hourDeg = (hour + minute / 60f) * 30f - 90f
+          val minDeg = (minute + second / 60f) * 6f - 90f
+          val secDeg = second * 6f - 90f
+
+          fun handEnd(deg: Float, frac: Float): Offset {
+            val rad = Math.toRadians(deg.toDouble())
+            return Offset(
+              center.x + (cos(rad) * radius * frac).toFloat(),
+              center.y + (sin(rad) * radius * frac).toFloat(),
+            )
+          }
+
+          drawLine(
+            color = Color.White,
+            start = center,
+            end = handEnd(hourDeg, 0.48f),
+            strokeWidth = 3.2.dp.toPx(),
+            cap = StrokeCap.Round,
+          )
+          drawLine(
+            color = Color.White.copy(alpha = 0.92f),
+            start = center,
+            end = handEnd(minDeg, 0.72f),
+            strokeWidth = 2.2.dp.toPx(),
+            cap = StrokeCap.Round,
+          )
+          drawLine(
+            color = LuminaCoral,
+            start = center,
+            end = handEnd(secDeg, 0.78f),
+            strokeWidth = 1.4.dp.toPx(),
+            cap = StrokeCap.Round,
+          )
+          drawCircle(color = LuminaCoral, radius = 3.dp.toPx(), center = center)
+        }
+
+        Text(
+          text = state.currentTimeText,
+          style = MaterialTheme.typography.labelSmall.tabular().copy(
+            color = Color.White.copy(alpha = 0.80f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+          ),
+          modifier = Modifier.align(Alignment.BottomCenter),
+        )
+      }
+    }
+
+    Text(
+      text = "Clock",
+      style = MaterialTheme.typography.labelSmall.copy(
+        color = Color.White,
+        shadow = Shadow(color = Color.Black.copy(alpha = 0.45f), blurRadius = 6f),
+      ),
+    )
+  }
+}
+
+@Composable
+fun BatteryWidgetCard(
+  state: LuminaUiState,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val pct = state.batteryPercent.coerceIn(0, 100)
+  val ringColor =
+    when {
+      state.isBatteryCharging -> LuminaEmerald
+      pct <= 20 -> LuminaCoral
+      state.batterySaverEnabled -> LuminaAmber
+      else -> LuminaEmerald
+    }
+  val statusLabel =
+    when {
+      state.isBatteryCharging -> "Charging"
+      state.batterySaverEnabled -> "Power Saver"
+      else -> "Device Battery"
+    }
+
+  Column(
+    modifier = modifier,
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    LiquidGlassSurface(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .height(152.dp)
+          .testTag("widget_battery")
+          .clickable(onClick = onClick),
+      shape = LuminaSquircleShape,
+      blurRadius = 28.dp,
+    ) {
+      Column(
+        modifier = Modifier.fillMaxSize().padding(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Box(modifier = Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+          Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 7.dp.toPx()
+            val inset = stroke / 2f
+            val arcSize = Size(size.width - stroke, size.height - stroke)
+            drawArc(
+              color = Color.White.copy(alpha = 0.16f),
+              startAngle = 0f,
+              sweepAngle = 360f,
+              useCenter = false,
+              topLeft = Offset(inset, inset),
+              size = arcSize,
+              style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+            drawArc(
+              color = ringColor,
+              startAngle = -90f,
+              sweepAngle = 360f * (pct / 100f),
+              useCenter = false,
+              topLeft = Offset(inset, inset),
+              size = arcSize,
+              style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+          }
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+              imageVector =
+                if (state.isBatteryCharging) Icons.Rounded.BatteryChargingFull
+                else Icons.Rounded.BatteryFull,
+              contentDescription = statusLabel,
+              tint = ringColor,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = "$pct%",
+              style = MaterialTheme.typography.titleMedium.tabular().copy(
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+              ),
+            )
+          }
+        }
+
+        Text(
+          text = statusLabel,
+          style = MaterialTheme.typography.labelSmall.copy(
+            color = Color.White.copy(alpha = 0.88f),
+            fontWeight = FontWeight.Medium,
+          ),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+
+    Text(
+      text = "Battery",
+      style = MaterialTheme.typography.labelSmall.copy(
+        color = Color.White,
+        shadow = Shadow(color = Color.Black.copy(alpha = 0.45f), blurRadius = 6f),
+      ),
+    )
+  }
+}
+
+@Composable
+fun MusicNowPlayingWidgetCard(
+  state: LuminaUiState,
+  onTogglePlayPause: () -> Unit,
+  onSkipNext: () -> Unit,
+  onSkipPrev: () -> Unit,
+  onOpenPlayer: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val np = state.nowPlaying
+  val playing = np?.isPlaying ?: state.isMusicPlaying
+  val title = np?.title?.takeIf { it.isNotBlank() } ?: "No Media Playing"
+  val artist = np?.artist?.takeIf { it.isNotBlank() } ?: "Tap to open music"
+
+  Column(
+    modifier = modifier,
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    LiquidGlassSurface(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .height(92.dp)
+          .testTag("widget_music")
+          .clickable(onClick = onOpenPlayer),
+      shape = LuminaSquircleShape,
+      blurRadius = 28.dp,
+      tintColor = LuminaBlue,
+      glassAlphaScale = 0.35f,
+    ) {
+      Row(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Box(
+          modifier =
+            Modifier
+              .size(64.dp)
+              .clip(LuminaSquircleShape)
+              .background(
+                Brush.linearGradient(
+                  listOf(Color(0xFF38BDF8), Color(0xFF6366F1)),
+                ),
+              ),
+          contentAlignment = Alignment.Center,
+        ) {
+          val mediaAppIcon =
+            np?.appPackage?.let { pkg ->
+              state.installedApps.firstOrNull { it.packageName == pkg }?.icon
+            }
+          if (mediaAppIcon != null) {
+            Image(
+              bitmap = mediaAppIcon,
+              contentDescription = title,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          } else {
+            Icon(
+              imageVector = Icons.Rounded.MusicNote,
+              contentDescription = "Now Playing",
+              tint = Color.White.copy(alpha = 0.92f),
+              modifier = Modifier.size(28.dp),
+            )
+          }
+        }
+
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Text(
+            text = "NOW PLAYING",
+            style = MaterialTheme.typography.labelSmall.copy(
+              color = LuminaCyan,
+              fontSize = 10.sp,
+              fontWeight = FontWeight.Bold,
+              letterSpacing = 0.7.sp,
+            ),
+            maxLines = 1,
+          )
+          Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(
+              color = Color.White,
+              fontWeight = FontWeight.SemiBold,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = artist,
+            style = MaterialTheme.typography.bodySmall.copy(
+              color = Color.White.copy(alpha = 0.74f),
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(onClick = onSkipPrev) {
+            Icon(
+              imageVector = Icons.Rounded.SkipPrevious,
+              contentDescription = "Previous track",
+              tint = Color.White,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+          IconButton(onClick = onTogglePlayPause) {
+            Icon(
+              imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+              contentDescription = if (playing) "Pause" else "Play",
+              tint = Color.White,
+              modifier = Modifier.size(26.dp),
+            )
+          }
+          IconButton(onClick = onSkipNext) {
+            Icon(
+              imageVector = Icons.Rounded.SkipNext,
+              contentDescription = "Next track",
+              tint = Color.White,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+        }
+      }
+    }
   }
 }
 
@@ -285,7 +733,7 @@ fun AndroidWidgetHostCard(
       modifier =
         Modifier
           .fillMaxWidth()
-          .height(if (widget.spanRows >= 2) 160.dp else 96.dp)
+          .height(if (widget.spanRows >= 2) 152.dp else 92.dp)
           .testTag("android_widget_${widget.appWidgetId}"),
       shape = LuminaSquircleShape,
       blurRadius = 26.dp,

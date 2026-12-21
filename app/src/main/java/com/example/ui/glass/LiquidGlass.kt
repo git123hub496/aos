@@ -132,6 +132,10 @@ data class LuminaBackdropInfo(
   val isMidnight: Boolean = false,
   val parallaxOffsetPx: Float = 0f,
   val rootSize: IntSize = IntSize.Zero,
+  val glassBlurRadiusDp: Float = 28f,
+  val isPlainSurfaceMode: Boolean = false,
+  val wallpaperBlurDp: Float = 0f,
+  val wallpaperDimAmount: Float = 0f,
   /**
    * Recording of everything that sits *behind* the glass that reads this info (in root
    * coordinates). Glass samples this layer, so it shows what is really behind it. Null when no
@@ -280,6 +284,7 @@ fun WallpaperArtCanvas(
   customBitmap: ImageBitmap?,
   isMidnight: Boolean,
   parallaxOffsetPx: Float = 0f,
+  dimAmount: Float = 0f,
   modifier: Modifier = Modifier,
   parallaxProvider: () -> Float = { parallaxOffsetPx },
 ) {
@@ -334,12 +339,14 @@ fun WallpaperArtCanvas(
       }
     }
 
-    if (isMidnight) {
+    val totalDim =
+      ((if (isMidnight) 0.32f else 0f) + dimAmount.coerceIn(0f, 0.70f)).coerceIn(0f, 0.78f)
+    if (totalDim > 0.01f) {
       Box(
         modifier =
           Modifier
             .fillMaxSize()
-            .background(Color(0x52090C14)),
+            .background(Color(0xFF090C14).copy(alpha = totalDim)),
       )
     }
   }
@@ -352,12 +359,14 @@ fun MeshWallpaperLayer(
   modifier: Modifier = Modifier,
   parallaxProvider: () -> Float = { backdrop.parallaxOffsetPx },
 ) {
+  val totalBlur = (backdrop.wallpaperBlurDp + blurRadius.value).dp
   WallpaperArtCanvas(
     preset = backdrop.preset,
     customBitmap = backdrop.customWallpaperBitmap,
     isMidnight = backdrop.isMidnight,
+    dimAmount = backdrop.wallpaperDimAmount,
     parallaxProvider = parallaxProvider,
-    modifier = modifier.fillMaxSize().compatBlur(blurRadius),
+    modifier = modifier.fillMaxSize().compatBlur(totalBlur),
   )
 }
 
@@ -425,8 +434,11 @@ fun Modifier.liquidGlass(
       0.5f to tokens.rimCenter,
       1.0f to tokens.rimBottomRight,
     )
-  val baseBlurPx = with(density) { blurRadius.toPx().coerceAtLeast(1f) }
+  val blurRatio = (backdrop.glassBlurRadiusDp / 28f).coerceIn(0f, 1.6f)
+  val scaledBlurDp = (blurRadius.value * blurRatio).dp
+  val baseBlurPx = with(density) { scaledBlurDp.toPx().coerceAtLeast(0.01f) }
   val appCornerPx = with(density) { LUMINA_APP_CORNER_DP.toPx() }
+  val isPlain = backdrop.isPlainSurfaceMode
 
   this
     .onGloballyPositioned { originInRoot = it.positionInRoot() }
@@ -463,13 +475,31 @@ fun Modifier.liquidGlass(
       val h = size.height
       val source = backdrop.layer
 
+      if (isPlain) {
+        val baseSurface =
+          if (tokens.isMidnight) Color(0xD9161B26) else Color(0xCC1E293B)
+        drawRect(color = baseSurface)
+        if (tintColor != null) {
+          drawRect(color = tintColor.copy(alpha = 0.34f))
+        }
+        drawContent()
+        val outline = shape.createOutline(size, layoutDirection, density)
+        drawOutline(
+          outline = outline,
+          color = Color.White.copy(alpha = 0.16f),
+          style = Stroke(width = 1.dp.toPx()),
+        )
+        return@drawWithContent
+      }
+
       // ---- 1. What is behind the glass (variable blur) ----
       if (
         showBackdrop &&
           source != null &&
           Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
           w > 2f &&
-          h > 2f
+          h > 2f &&
+          baseBlurPx > 0.5f
       ) {
         val blurK = backdrop.blurScale().coerceIn(0f, 1f)
         val outerPx = (baseBlurPx * blurK).coerceAtLeast(0.01f)

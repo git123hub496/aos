@@ -36,22 +36,71 @@ data class FolderData(
 
 sealed interface HomeGridItem {
   val id: String
+  val spanCols: Int
 
   @Immutable
   data class AppItem(val app: InstalledApp) : HomeGridItem {
     override val id: String = "app_${app.id}"
+    override val spanCols: Int = 1
   }
 
   @Immutable
   data class FolderItem(val folder: FolderData) : HomeGridItem {
     override val id: String = "folder_${folder.id}"
+    override val spanCols: Int = 1
+  }
+
+  @Immutable
+  data class BuiltInWidgetItem(val type: WidgetType) : HomeGridItem {
+    override val id: String = "w_${type.name}"
+    override val spanCols: Int = type.spanCols
+  }
+
+  @Immutable
+  data class AndroidWidgetItem(val widget: AddedAndroidWidget) : HomeGridItem {
+    override val id: String = "a_${widget.appWidgetId}"
+    override val spanCols: Int = widget.spanCols.coerceIn(2, 4)
   }
 }
 
 enum class WidgetType(val title: String, val spanCols: Int, val spanRows: Int) {
   WEATHER("Weather", 2, 2),
   CALENDAR("Calendar", 2, 2),
+  CLOCK("Clock", 2, 2),
+  BATTERY("Battery", 2, 2),
+  MUSIC("Now Playing", 4, 1),
 }
+
+enum class IconStyleMode(val title: String) {
+  DEFAULT("Default"),
+  DARK("Dark"),
+  GLASS("Glass"),
+}
+
+enum class IconTintOption(val title: String, val color: Color?) {
+  ORIGINAL("Auto", null),
+  FROST("Frost", Color(0xFFF8FAFC)),
+  CYAN("Cyan", Color(0xFF38BDF8)),
+  BLUE("Blue", Color(0xFF0A84FF)),
+  VIOLET("Violet", Color(0xFF8B5CF6)),
+  CORAL("Coral", Color(0xFFFF6961)),
+  EMERALD("Emerald", Color(0xFF34C759)),
+  AMBER("Amber", Color(0xFFFF9F0A)),
+}
+
+enum class IconSizePreset(val title: String, val iconDp: Float) {
+  COMPACT("Compact", 56f),
+  STANDARD("Standard", 62f),
+  LARGE("Large", 68f),
+}
+
+@Immutable
+data class CustomWallpaperEntry(
+  val id: String,
+  val filePath: String,
+  val bitmap: ImageBitmap,
+  val addedAtMillis: Long,
+)
 
 @Immutable
 data class AddedAndroidWidget(
@@ -101,13 +150,46 @@ data class MusicTrack(
   val secondaryColor: Color,
 )
 
+enum class CallActionRole {
+  ANSWER,
+  HANG_UP,
+  OTHER,
+}
+
 @Immutable
-data class NotificationItem(
-  val id: String,
+data class AosNotificationAction(
   val title: String,
-  val body: String,
-  val timeAgo: String,
-  val targetPackage: String? = null,
+  val actionIntent: android.app.PendingIntent? = null,
+  val role: CallActionRole = CallActionRole.OTHER,
+)
+
+@Immutable
+data class AosNotification(
+  val key: String,
+  val packageName: String,
+  val appName: String,
+  val appIcon: ImageBitmap? = null,
+  val title: String,
+  val text: String,
+  val postTimeMillis: Long,
+  val isOngoing: Boolean = false,
+  val isClearable: Boolean = true,
+  val isCall: Boolean = false,
+  val contentIntent: android.app.PendingIntent? = null,
+  val actions: List<AosNotificationAction> = emptyList(),
+)
+
+enum class CalendarDayScope {
+  TODAY,
+  TOMORROW,
+  NONE,
+}
+
+@Immutable
+data class CalendarAgendaSnapshot(
+  val hasPermission: Boolean = false,
+  val scope: CalendarDayScope = CalendarDayScope.NONE,
+  val events: List<CalendarEvent> = emptyList(),
 )
 
 @Immutable

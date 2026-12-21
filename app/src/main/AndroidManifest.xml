@@ -8,11 +8,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Lets aOS set the chosen wallpaper as the real device wallpaper. -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <!-- Used only on Android 11 and older to collapse the system quick-settings panel. -->
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission
         android:name="android.permission.BIND_APPWIDGET"
         tools:ignore="ProtectedPermissions" />
@@ -40,6 +42,9 @@
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="smsto" />
         </intent>
+        <package android:name="com.android.settings" />
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.google.android.projection.gearhead" />
     </queries>
 
     <application

@@ -13,27 +13,38 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.SystemDeviceRepository
+import com.example.media.MediaMonitor
+import com.example.media.NotificationMonitor
+import com.example.media.NowPlaying
 import com.example.model.AddedAndroidWidget
+import com.example.model.AosNotification
+import com.example.model.AosNotificationAction
 import com.example.model.AppCategory
+import com.example.model.CalendarAgendaSnapshot
 import com.example.model.CalendarEvent
+import com.example.model.CustomWallpaperEntry
 import com.example.model.HomeGridItem
+import com.example.model.IconSizePreset
+import com.example.model.IconStyleMode
+import com.example.model.IconTintOption
 import com.example.model.InstalledApp
 import com.example.model.RecentAppCard
 import com.example.model.WeatherTelemetry
 import com.example.model.WidgetProviderPreview
 import com.example.model.WidgetType
-import com.example.media.MediaMonitor
-import com.example.media.NowPlaying
 import com.example.service.AosShadeService
 import com.example.ui.glass.WallpaperPreset
+import com.example.ui.icons.IconThemeEngine
 import com.example.widgets.LauncherWidgetHostManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -42,6 +53,18 @@ data class LuminaUiState(
   val isMidnightMode: Boolean = false,
   val wallpaperPreset: WallpaperPreset = WallpaperPreset.SPATIAL_GLASS,
   val customWallpaperBitmap: ImageBitmap? = null,
+  val customWallpaperGallery: List<CustomWallpaperEntry> = emptyList(),
+  val activeCustomWallpaperId: String? = null,
+  val wallpaperBlurDp: Float = 0f,
+  val wallpaperDimAmount: Float = 0f,
+  val wallpaperParallaxEnabled: Boolean = true,
+  val glassBlurRadiusDp: Float = 28f,
+  val isPlainSurfaceMode: Boolean = false,
+  val iconStyle: IconStyleMode = IconStyleMode.DEFAULT,
+  val iconTint: IconTintOption = IconTintOption.ORIGINAL,
+  val iconSize: IconSizePreset = IconSizePreset.STANDARD,
+  val showHomeLabels: Boolean = true,
+  val styledIcons: Map<String, ImageBitmap> = emptyMap(),
   val brightness: Float = 0.85f,
   val volume: Float = 0.65f,
   val airplaneMode: Boolean = false,
@@ -50,15 +73,19 @@ data class LuminaUiState(
   val bluetoothEnabled: Boolean = false,
   val flashlightOn: Boolean = false,
   val screenRecording: Boolean = false,
-  val focusMode: Boolean = false,
+  val hotspotEnabled: Boolean = false,
+  val doNotDisturbEnabled: Boolean = false,
+  val castActive: Boolean = false,
+  val drivingModeActive: Boolean = false,
+  val batterySaverEnabled: Boolean = false,
   val isDefaultHomeApp: Boolean = false,
   val canWriteSystemSettings: Boolean = false,
-  /** True when the aOS accessibility service (system-wide Control Center) is enabled. */
   val edgeOverlayEnabled: Boolean = false,
   val currentTimeText: String = "9:41",
   val currentDateLabel: String = "SUNDAY",
   val currentDayNumber: String = "20",
   val batteryPercent: Int = 100,
+  val isBatteryCharging: Boolean = false,
   // Real device apps, widgets & weather/location
   val installedApps: List<InstalledApp> = emptyList(),
   val weather: WeatherTelemetry = WeatherTelemetry(),
@@ -81,7 +108,11 @@ data class LuminaUiState(
   val visibleWidgets: Set<WidgetType> = setOf(WidgetType.WEATHER, WidgetType.CALENDAR),
   val isEditMode: Boolean = false,
   val selectedReorderItemId: String? = null,
+  val editMenuOpen: Boolean = false,
   val widgetDrawerOpen: Boolean = false,
+  val iconStyleSheetOpen: Boolean = false,
+  val wallpaperStudioOpen: Boolean = false,
+  val launcherSettingsOpen: Boolean = false,
   /** Saved order of home widgets: "w_WEATHER", "w_CALENDAR", "a_<appWidgetId>". */
   val widgetOrder: List<String> = emptyList(),
   /** Saved order of apps inside each App Library category (category name -> app ids). */
@@ -90,7 +121,10 @@ data class LuminaUiState(
   val launchingAppId: String? = null,
   // Overlays & navigation
   val controlShadeProgress: Float = 0f,
+  val notificationShadeProgress: Float = 0f,
   val shadeDragging: Boolean = false,
+  val notifications: List<AosNotification> = emptyList(),
+  val activeHeadsUp: AosNotification? = null,
   val spotlightOpen: Boolean = false,
   val spotlightQuery: String = "",
   val openFolderId: String? = null,
@@ -102,7 +136,8 @@ data class LuminaUiState(
   val isAppSwitcherOpen: Boolean = false,
   val recentApps: List<RecentAppCard> = emptyList(),
   val iconBoundsMap: Map<String, Rect> = emptyMap(),
-  // Calendar data
+  // Real device calendar events
+  val calendarSnapshot: CalendarAgendaSnapshot = CalendarAgendaSnapshot(),
   val calendarEvents: List<CalendarEvent> = emptyList(),
 )
 
@@ -111,15 +146,17 @@ class LuminaViewModel : ViewModel() {
   val uiState: StateFlow<LuminaUiState> = _uiState.asStateFlow()
 
   private var mediaJob: Job? = null
+  private var iconStyleJob: Job? = null
 
   init {
     refreshClock()
     startTickerLoop()
   }
 
-  /** Starts (or re-checks) the now-playing monitor. Safe to call on every resume. */
+  /** Starts (or re-checks) the media & notification monitors. Safe to call on every resume. */
   fun startMediaMonitor(context: Context) {
     MediaMonitor.start(context)
+    NotificationMonitor.refreshFromServiceIfConnected()
     if (mediaJob?.isActive == true) return
     mediaJob =
       viewModelScope.launch {
@@ -131,6 +168,16 @@ class LuminaViewModel : ViewModel() {
         launch {
           MediaMonitor.hasAccess.collect { granted ->
             _uiState.update { it.copy(mediaAccessGranted = granted) }
+          }
+        }
+        launch {
+          NotificationMonitor.notifications.collect { list ->
+            _uiState.update { it.copy(notifications = list) }
+          }
+        }
+        launch {
+          NotificationMonitor.activeHeadsUp.collect { headsUp ->
+            _uiState.update { it.copy(activeHeadsUp = headsUp) }
           }
         }
       }
@@ -177,7 +224,8 @@ class LuminaViewModel : ViewModel() {
     refreshDeviceControls(context)
     loadInstalledApps(context)
     refreshLocationAndWeather(context)
-    loadSavedAndAvailableWidgets(widgetHostManager)
+    refreshCalendarEvents(context)
+    loadSavedAndAvailableWidgets(context, widgetHostManager)
   }
 
   private fun loadSavedAppearance(context: Context) {
@@ -187,28 +235,59 @@ class LuminaViewModel : ViewModel() {
         WallpaperPreset.entries.firstOrNull { it.name == name }
       } ?: WallpaperPreset.SPATIAL_GLASS
     val savedMidnight = SystemDeviceRepository.readSavedMidnightMode(context)
+    val savedIconStyle = SystemDeviceRepository.readIconStyle(context)
+    val savedIconTint = SystemDeviceRepository.readIconTint(context)
+    val savedIconSize = SystemDeviceRepository.readIconSize(context)
+    val savedGlassBlur = SystemDeviceRepository.readGlassBlurDp(context)
+    val savedPlainSurface = SystemDeviceRepository.readPlainSurfaceMode(context)
+    val savedWallpaperBlur = SystemDeviceRepository.readWallpaperBlurDp(context)
+    val savedWallpaperDim = SystemDeviceRepository.readWallpaperDimAmount(context)
+    val savedParallax = SystemDeviceRepository.readWallpaperParallax(context)
+    val savedShowLabels = SystemDeviceRepository.readShowHomeLabels(context)
+    val savedVisibleWidgets = SystemDeviceRepository.readVisibleWidgets(context)
+    val savedActiveWallpaperId = SystemDeviceRepository.readActiveCustomWallpaperId(context)
 
     viewModelScope.launch {
       val customBmp = SystemDeviceRepository.loadSavedCustomWallpaper(context)
+      val gallery = SystemDeviceRepository.loadCustomWallpaperGallery(context)
       val effectivePreset =
         if (savedPreset == WallpaperPreset.CUSTOM_PHOTO && customBmp == null) {
           WallpaperPreset.SPATIAL_GLASS
         } else {
           savedPreset
         }
-      _uiState.update {
-        it.copy(
-          wallpaperPreset = effectivePreset,
-          customWallpaperBitmap = customBmp,
-          isMidnightMode = savedMidnight,
-          edgeOverlayEnabled = AosShadeService.isEnabled(context),
-          widgetOrder = SystemDeviceRepository.readOrder(context, "widgets"),
-        )
+      _uiState.update { state ->
+        val updated =
+          state.copy(
+            wallpaperPreset = effectivePreset,
+            customWallpaperBitmap = customBmp,
+            customWallpaperGallery = gallery,
+            activeCustomWallpaperId = savedActiveWallpaperId,
+            isMidnightMode = savedMidnight,
+            iconStyle = savedIconStyle,
+            iconTint = savedIconTint,
+            iconSize = savedIconSize,
+            glassBlurRadiusDp = savedGlassBlur,
+            isPlainSurfaceMode = savedPlainSurface,
+            wallpaperBlurDp = savedWallpaperBlur,
+            wallpaperDimAmount = savedWallpaperDim,
+            wallpaperParallaxEnabled = savedParallax,
+            showHomeLabels = savedShowLabels,
+            visibleWidgets = savedVisibleWidgets,
+            edgeOverlayEnabled = AosShadeService.isEnabled(context),
+            widgetOrder = SystemDeviceRepository.readOrder(context, "widgets"),
+          )
+        rebuildHomePages(context, updated)
       }
-      // The wallpaper is a device-wide setting: make the very first launch push aOS's wallpaper
-      // to the system (home + lock) so it is not only painted inside the launcher.
+      recomputeStyledIcons()
       if (!SystemDeviceRepository.isDeviceWallpaperSynced(context)) {
-        syncWallpaperToDevice(context, effectivePreset, customBmp)
+        syncWallpaperToDevice(
+          context,
+          effectivePreset,
+          customBmp,
+          savedWallpaperBlur,
+          savedWallpaperDim,
+        )
       }
     }
   }
@@ -222,19 +301,38 @@ class LuminaViewModel : ViewModel() {
   /** Re-reads settings that another process-local instance (the Control Center) may have changed. */
   fun reloadSharedSettings(context: Context) {
     val midnight = SystemDeviceRepository.readSavedMidnightMode(context)
-    _uiState.update { if (it.isMidnightMode == midnight) it else it.copy(isMidnightMode = midnight) }
+    val blurDp = SystemDeviceRepository.readGlassBlurDp(context)
+    val plain = SystemDeviceRepository.readPlainSurfaceMode(context)
+    _uiState.update {
+      if (it.isMidnightMode == midnight && it.glassBlurRadiusDp == blurDp && it.isPlainSurfaceMode == plain) {
+        it
+      } else {
+        it.copy(
+          isMidnightMode = midnight,
+          glassBlurRadiusDp = blurDp,
+          isPlainSurfaceMode = plain,
+        )
+      }
+    }
   }
 
   private fun syncWallpaperToDevice(
     context: Context,
     preset: WallpaperPreset,
     custom: ImageBitmap?,
+    blurDp: Float = _uiState.value.wallpaperBlurDp,
+    dimAmount: Float = _uiState.value.wallpaperDimAmount,
   ) {
     val appCtx = context.applicationContext
     viewModelScope.launch {
-      val ok = SystemDeviceRepository.applyWallpaperToDevice(appCtx, preset, custom)
+      val ok = SystemDeviceRepository.applyWallpaperToDevice(appCtx, preset, custom, blurDp, dimAmount)
       if (ok) SystemDeviceRepository.markDeviceWallpaperSynced(appCtx)
     }
+  }
+
+  fun applyCurrentWallpaperToSystem(context: Context) {
+    val st = _uiState.value
+    syncWallpaperToDevice(context, st.wallpaperPreset, st.customWallpaperBitmap, st.wallpaperBlurDp, st.wallpaperDimAmount)
   }
 
   fun refreshDeviceControls(context: Context) {
@@ -244,7 +342,13 @@ class LuminaViewModel : ViewModel() {
     val cellular = SystemDeviceRepository.isCellularActive(context)
     val bt = SystemDeviceRepository.isBluetoothEnabled(context)
     val airplane = SystemDeviceRepository.isAirplaneModeEnabled(context)
+    val hotspot = SystemDeviceRepository.isHotspotEnabled(context)
+    val dnd = SystemDeviceRepository.isDoNotDisturbEnabled(context)
+    val cast = SystemDeviceRepository.isCastActive(context)
+    val driving = SystemDeviceRepository.isDrivingModeActive(context)
+    val batterySaver = SystemDeviceRepository.isBatterySaverEnabled(context)
     val battery = SystemDeviceRepository.getBatteryPercent(context)
+    val charging = SystemDeviceRepository.isBatteryCharging(context)
     val musicActive = SystemDeviceRepository.isMusicActive(context)
     val isHome = SystemDeviceRepository.isDefaultHomeApp(context)
     val canWrite = SystemDeviceRepository.canWriteSystemSettings(context)
@@ -259,7 +363,13 @@ class LuminaViewModel : ViewModel() {
         cellularEnabled = cellular,
         bluetoothEnabled = bt,
         airplaneMode = airplane,
+        hotspotEnabled = hotspot,
+        doNotDisturbEnabled = dnd,
+        castActive = cast,
+        drivingModeActive = driving,
+        batterySaverEnabled = batterySaver,
         batteryPercent = battery,
+        isBatteryCharging = charging,
         isMusicPlaying = musicActive,
         isDefaultHomeApp = isHome,
         canWriteSystemSettings = canWrite,
@@ -273,24 +383,56 @@ class LuminaViewModel : ViewModel() {
       val apps = SystemDeviceRepository.loadInstalledApps(context)
       _uiState.update { state ->
         if (apps.isEmpty()) return@update state
-        val essentialPool = apps.filter { it.isEssential }.ifEmpty { apps.take(20) }
-        val dock = essentialPool.take(4)
-        val remainingEssential = essentialPool.drop(4)
-        val page0 = remainingEssential.take(16).map { HomeGridItem.AppItem(it) }
-        val page1 = remainingEssential.drop(16).take(16).map { HomeGridItem.AppItem(it) }
         val hubOrder =
           AppCategory.entries.associate { c ->
             c.name to SystemDeviceRepository.readOrder(context, "hub_${c.name}")
           }
-        state.copy(
-          installedApps = apps,
-          dockApps = dock,
-          page0Items = applySavedOrder(page0, SystemDeviceRepository.readOrder(context, "page0")),
-          page1Items = applySavedOrder(page1, SystemDeviceRepository.readOrder(context, "page1")),
-          hubAppOrder = hubOrder,
-        )
+        val withApps = state.copy(installedApps = apps, hubAppOrder = hubOrder)
+        rebuildHomePages(context, withApps)
       }
+      recomputeStyledIcons()
     }
+  }
+
+  private fun rebuildHomePages(context: Context, state: LuminaUiState): LuminaUiState {
+    val apps = state.installedApps
+    if (apps.isEmpty() && state.visibleWidgets.isEmpty() && state.addedAndroidWidgets.isEmpty()) {
+      return state
+    }
+    val essentialPool = apps.filter { it.isEssential }.ifEmpty { apps.take(20) }
+    val dock = essentialPool.take(4)
+    val remainingEssential = essentialPool.drop(4)
+
+    val p0Apps = remainingEssential.take(16).map { HomeGridItem.AppItem(it) }
+    val p1Apps = remainingEssential.drop(16).take(16).map { HomeGridItem.AppItem(it) }
+
+    val p0Widgets =
+      buildList<HomeGridItem> {
+        WidgetType.entries.forEach { wt ->
+          if (state.visibleWidgets.contains(wt)) add(HomeGridItem.BuiltInWidgetItem(wt))
+        }
+        state.addedAndroidWidgets.filter { it.pageIndex == 0 }.forEach {
+          add(HomeGridItem.AndroidWidgetItem(it))
+        }
+      }
+
+    val p1Widgets =
+      state.addedAndroidWidgets
+        .filter { it.pageIndex == 1 }
+        .map { HomeGridItem.AndroidWidgetItem(it) }
+
+    // Preserve any user-customized folder renames or extra apps added to pages
+    val existingFolders0 = state.page0Items.filterIsInstance<HomeGridItem.FolderItem>()
+    val existingFolders1 = state.page1Items.filterIsInstance<HomeGridItem.FolderItem>()
+
+    val combined0 = (p0Widgets + p0Apps + existingFolders0).distinctBy { it.id }
+    val combined1 = (p1Widgets + p1Apps + existingFolders1).distinctBy { it.id }
+
+    return state.copy(
+      dockApps = dock,
+      page0Items = applySavedOrder(combined0, SystemDeviceRepository.readOrder(context, "page0")),
+      page1Items = applySavedOrder(combined1, SystemDeviceRepository.readOrder(context, "page1")),
+    )
   }
 
   private fun applySavedOrder(items: List<HomeGridItem>, saved: List<String>): List<HomeGridItem> {
@@ -308,7 +450,19 @@ class LuminaViewModel : ViewModel() {
     }
   }
 
+  fun loadSavedAndAvailableWidgets(context: Context, widgetHostManager: LauncherWidgetHostManager) {
+    val saved = widgetHostManager.loadSavedWidgets()
+    _uiState.update { state ->
+      rebuildHomePages(context, state.copy(addedAndroidWidgets = saved, widgetsLoading = true))
+    }
+    viewModelScope.launch {
+      val previews = widgetHostManager.loadInstalledWidgetPreviews()
+      _uiState.update { it.copy(widgetPreviews = previews, widgetsLoading = false) }
+    }
+  }
+
   fun addBoundAndroidWidget(
+    context: Context,
     widgetHostManager: LauncherWidgetHostManager,
     info: AppWidgetProviderInfo,
     appWidgetId: Int,
@@ -339,17 +493,35 @@ class LuminaViewModel : ViewModel() {
     _uiState.update { state ->
       val updated = state.addedAndroidWidgets.filterNot { it.appWidgetId == appWidgetId } + newWidget
       widgetHostManager.saveAddedWidgets(updated)
-      state.copy(addedAndroidWidgets = updated, widgetDrawerOpen = false)
+      val nextState = state.copy(addedAndroidWidgets = updated, widgetDrawerOpen = false)
+      val rebuilt = rebuildHomePages(context, nextState)
+      if (pageIndex == 0) {
+        val widgetItem = rebuilt.page0Items.firstOrNull { it.id == "a_$appWidgetId" }
+        if (widgetItem != null) {
+          rebuilt.copy(page0Items = listOf(widgetItem) + rebuilt.page0Items.filterNot { it.id == widgetItem.id })
+        } else {
+          rebuilt
+        }
+      } else {
+        rebuilt
+      }
     }
+    persistPageOrder(context, pageIndex)
   }
 
-  fun removeAndroidWidget(widgetHostManager: LauncherWidgetHostManager, appWidgetId: Int) {
+  fun removeAndroidWidget(context: Context, widgetHostManager: LauncherWidgetHostManager, appWidgetId: Int) {
     widgetHostManager.deleteAppWidgetId(appWidgetId)
     _uiState.update { state ->
       val updated = state.addedAndroidWidgets.filterNot { it.appWidgetId == appWidgetId }
       widgetHostManager.saveAddedWidgets(updated)
-      state.copy(addedAndroidWidgets = updated)
+      state.copy(
+        addedAndroidWidgets = updated,
+        page0Items = state.page0Items.filterNot { it.id == "a_$appWidgetId" },
+        page1Items = state.page1Items.filterNot { it.id == "a_$appWidgetId" },
+      )
     }
+    persistPageOrder(context, 0)
+    persistPageOrder(context, 1)
   }
 
   fun setWallpaperPreset(context: Context, preset: WallpaperPreset) {
@@ -359,19 +531,153 @@ class LuminaViewModel : ViewModel() {
   }
 
   fun applyPickedWallpaper(context: Context, uri: Uri) {
+    addPickedWallpapers(context, listOf(uri))
+  }
+
+  fun addPickedWallpapers(context: Context, uris: List<Uri>) {
+    if (uris.isEmpty()) return
     viewModelScope.launch {
-      val bmp = SystemDeviceRepository.savePickedWallpaperFromUri(context, uri)
-      if (bmp != null) {
-        SystemDeviceRepository.savePrefs(context, wallpaperPreset = WallpaperPreset.CUSTOM_PHOTO.name)
-        _uiState.update {
-          it.copy(
-            customWallpaperBitmap = bmp,
-            wallpaperPreset = WallpaperPreset.CUSTOM_PHOTO,
-          )
+      val added =
+        uris.mapNotNull { uri ->
+          SystemDeviceRepository.saveWallpaperEntryFromUri(context, uri)
         }
-        syncWallpaperToDevice(context, WallpaperPreset.CUSTOM_PHOTO, bmp)
+      val latest = added.lastOrNull() ?: return@launch
+      val fullGallery = SystemDeviceRepository.loadCustomWallpaperGallery(context)
+      SystemDeviceRepository.savePrefs(
+        context,
+        wallpaperPreset = WallpaperPreset.CUSTOM_PHOTO.name,
+        activeCustomWallpaperId = latest.id,
+      )
+      _uiState.update {
+        it.copy(
+          customWallpaperBitmap = latest.bitmap,
+          customWallpaperGallery = fullGallery,
+          activeCustomWallpaperId = latest.id,
+          wallpaperPreset = WallpaperPreset.CUSTOM_PHOTO,
+        )
+      }
+      syncWallpaperToDevice(context, WallpaperPreset.CUSTOM_PHOTO, latest.bitmap)
+    }
+  }
+
+  fun selectCustomWallpaperEntry(context: Context, entry: CustomWallpaperEntry) {
+    viewModelScope.launch {
+      val full = SystemDeviceRepository.loadWallpaperEntryFullBitmap(entry.filePath) ?: entry.bitmap
+      SystemDeviceRepository.savePrefs(
+        context,
+        wallpaperPreset = WallpaperPreset.CUSTOM_PHOTO.name,
+        activeCustomWallpaperId = entry.id,
+      )
+      _uiState.update {
+        it.copy(
+          customWallpaperBitmap = full,
+          activeCustomWallpaperId = entry.id,
+          wallpaperPreset = WallpaperPreset.CUSTOM_PHOTO,
+        )
+      }
+      syncWallpaperToDevice(context, WallpaperPreset.CUSTOM_PHOTO, full)
+    }
+  }
+
+  fun deleteCustomWallpaperEntry(context: Context, entry: CustomWallpaperEntry) {
+    viewModelScope.launch {
+      SystemDeviceRepository.deleteCustomWallpaperEntry(context, entry)
+      val nextGallery = SystemDeviceRepository.loadCustomWallpaperGallery(context)
+      _uiState.update { state ->
+        val clearedActive = state.activeCustomWallpaperId == entry.id
+        val nextPreset =
+          if (clearedActive && state.wallpaperPreset == WallpaperPreset.CUSTOM_PHOTO) {
+            WallpaperPreset.SPATIAL_GLASS
+          } else {
+            state.wallpaperPreset
+          }
+        if (clearedActive) {
+          SystemDeviceRepository.savePrefs(context, wallpaperPreset = nextPreset.name)
+        }
+        state.copy(
+          customWallpaperGallery = nextGallery,
+          activeCustomWallpaperId = if (clearedActive) null else state.activeCustomWallpaperId,
+          customWallpaperBitmap = if (clearedActive) null else state.customWallpaperBitmap,
+          wallpaperPreset = nextPreset,
+        )
       }
     }
+  }
+
+  fun setIconStyle(context: Context, style: IconStyleMode) {
+    SystemDeviceRepository.savePrefs(context, iconStyle = style)
+    _uiState.update { it.copy(iconStyle = style) }
+    recomputeStyledIcons()
+  }
+
+  fun setIconTint(context: Context, tint: IconTintOption) {
+    SystemDeviceRepository.savePrefs(context, iconTint = tint)
+    _uiState.update { it.copy(iconTint = tint) }
+    recomputeStyledIcons()
+  }
+
+  fun setIconSize(context: Context, preset: IconSizePreset) {
+    SystemDeviceRepository.savePrefs(context, iconSize = preset)
+    _uiState.update { it.copy(iconSize = preset) }
+  }
+
+  fun setShowHomeLabels(context: Context, show: Boolean) {
+    SystemDeviceRepository.savePrefs(context, showHomeLabels = show)
+    _uiState.update { it.copy(showHomeLabels = show) }
+  }
+
+  fun setGlassBlurRadiusDp(context: Context, radiusDp: Float) {
+    val clamped = radiusDp.coerceIn(0f, 44f)
+    SystemDeviceRepository.savePrefs(context, glassBlurDp = clamped)
+    _uiState.update { it.copy(glassBlurRadiusDp = clamped) }
+  }
+
+  fun setPlainSurfaceMode(context: Context, isPlain: Boolean) {
+    SystemDeviceRepository.savePrefs(context, plainSurfaceMode = isPlain)
+    _uiState.update { it.copy(isPlainSurfaceMode = isPlain) }
+  }
+
+  fun setWallpaperBlurDp(context: Context, blurDp: Float) {
+    val clamped = blurDp.coerceIn(0f, 40f)
+    SystemDeviceRepository.savePrefs(context, wallpaperBlurDp = clamped)
+    _uiState.update { it.copy(wallpaperBlurDp = clamped) }
+  }
+
+  fun setWallpaperDimAmount(context: Context, dim: Float) {
+    val clamped = dim.coerceIn(0f, 0.70f)
+    SystemDeviceRepository.savePrefs(context, wallpaperDimAmount = clamped)
+    _uiState.update { it.copy(wallpaperDimAmount = clamped) }
+  }
+
+  fun setWallpaperParallaxEnabled(context: Context, enabled: Boolean) {
+    SystemDeviceRepository.savePrefs(context, wallpaperParallax = enabled)
+    _uiState.update { it.copy(wallpaperParallaxEnabled = enabled) }
+  }
+
+  private fun recomputeStyledIcons() {
+    val snap = _uiState.value
+    if (snap.iconStyle == IconStyleMode.DEFAULT && snap.iconTint == IconTintOption.ORIGINAL) {
+      iconStyleJob?.cancel()
+      _uiState.update { it.copy(styledIcons = emptyMap()) }
+      return
+    }
+    iconStyleJob?.cancel()
+    iconStyleJob =
+      viewModelScope.launch {
+        val transformed =
+          withContext(Dispatchers.Default) {
+            snap.installedApps.mapNotNull { app ->
+              val bmp =
+                IconThemeEngine.transformIcon(
+                  source = app.icon,
+                  mode = snap.iconStyle,
+                  tintColor = snap.iconTint.color,
+                )
+              if (bmp != null) app.id to bmp else null
+            }.toMap()
+          }
+        _uiState.update { it.copy(styledIcons = transformed) }
+      }
   }
 
   fun toggleMidnightMode(context: Context) {
@@ -394,6 +700,25 @@ class LuminaViewModel : ViewModel() {
     }
   }
 
+  fun onCalendarPermissionResult(context: Context, granted: Boolean) {
+    _uiState.update {
+      it.copy(calendarSnapshot = it.calendarSnapshot.copy(hasPermission = granted))
+    }
+    refreshCalendarEvents(context)
+  }
+
+  fun refreshCalendarEvents(context: Context) {
+    viewModelScope.launch {
+      val snapshot = SystemDeviceRepository.loadUpcomingCalendarEvents(context)
+      _uiState.update {
+        it.copy(
+          calendarSnapshot = snapshot,
+          calendarEvents = snapshot.events,
+        )
+      }
+    }
+  }
+
   fun refreshLocationAndWeather(context: Context) {
     viewModelScope.launch {
       val hasPerm = SystemDeviceRepository.hasLocationPermission(context)
@@ -410,10 +735,6 @@ class LuminaViewModel : ViewModel() {
     }
   }
 
-  /**
-   * Launches [app]. When [sourceView]/[sourceBounds] are known the system animates the app window
-   * growing out of the tapped icon, and the home screen zooms away behind it.
-   */
   fun launchRealApp(
     context: Context,
     app: InstalledApp,
@@ -431,14 +752,24 @@ class LuminaViewModel : ViewModel() {
           launchingAppId = app.id,
           isAppSwitcherOpen = false,
           controlShadeProgress = 0f,
+          notificationShadeProgress = 0f,
           spotlightOpen = false,
           openFolderId = null,
           openHubCategory = null,
           contextMenuApp = null,
+          editMenuOpen = false,
           isEditMode = false,
         )
       }
     }
+  }
+
+  fun uninstallApp(context: Context, app: InstalledApp) {
+    dismissAppContextMenu()
+    SystemDeviceRepository.launchSystemAction(
+      context,
+      SystemDeviceRepository.buildUninstallIntent(app.packageName),
+    )
   }
 
   /** Called when the launcher comes back to the foreground. */
@@ -453,6 +784,23 @@ class LuminaViewModel : ViewModel() {
   fun launchMapsFromWeather(context: Context) {
     val w = _uiState.value.weather
     SystemDeviceRepository.openMapsAtLocation(context, w.latitude, w.longitude, w.cityName)
+  }
+
+  fun launchClockFromWidget(context: Context) {
+    val clockApp =
+      _uiState.value.installedApps.firstOrNull {
+        it.title.contains("clock", ignoreCase = true) ||
+          it.packageName.contains("deskclock", ignoreCase = true)
+      }
+    if (clockApp != null) {
+      launchRealApp(context, clockApp)
+    } else {
+      SystemDeviceRepository.launchSystemAction(context, Intent(AlarmClock.ACTION_SHOW_ALARMS))
+    }
+  }
+
+  fun openBatterySettings(context: Context) {
+    SystemDeviceRepository.launchSystemAction(context, Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
   }
 
   fun launchCalculatorFromControlCenter(context: Context) {
@@ -525,8 +873,29 @@ class LuminaViewModel : ViewModel() {
     _uiState.update { it.copy(screenRecording = !it.screenRecording) }
   }
 
-  fun toggleFocusMode() {
-    _uiState.update { it.copy(focusMode = !it.focusMode) }
+  fun handleHotspotControl(context: Context) {
+    SystemDeviceRepository.openHotspotSettings(context)
+  }
+
+  fun handleDoNotDisturbControl(context: Context) {
+    val active = SystemDeviceRepository.toggleDoNotDisturb(context)
+    _uiState.update { it.copy(doNotDisturbEnabled = active) }
+  }
+
+  fun handleCastControl(context: Context) {
+    SystemDeviceRepository.openCastSettings(context)
+  }
+
+  fun handleDrivingModeControl(context: Context) {
+    SystemDeviceRepository.openDrivingMode(context)
+  }
+
+  fun handleQuickShareControl(context: Context) {
+    SystemDeviceRepository.openQuickShare(context)
+  }
+
+  fun handleBatterySaverControl(context: Context) {
+    SystemDeviceRepository.openBatterySaverSettings(context)
   }
 
   fun toggleMusicPlayPause(context: Context) {
@@ -563,9 +932,22 @@ class LuminaViewModel : ViewModel() {
   }
 
   fun setControlShadeProgress(progress: Float) {
+    val clamped = progress.coerceIn(0f, 1f)
     _uiState.update {
       it.copy(
-        controlShadeProgress = progress.coerceIn(0f, 1f),
+        controlShadeProgress = clamped,
+        notificationShadeProgress = if (clamped > 0f) 0f else it.notificationShadeProgress,
+        contextMenuApp = null,
+      )
+    }
+  }
+
+  fun setNotificationShadeProgress(progress: Float) {
+    val clamped = progress.coerceIn(0f, 1f)
+    _uiState.update {
+      it.copy(
+        notificationShadeProgress = clamped,
+        controlShadeProgress = if (clamped > 0f) 0f else it.controlShadeProgress,
         contextMenuApp = null,
       )
     }
@@ -573,6 +955,31 @@ class LuminaViewModel : ViewModel() {
 
   fun setShadeDragging(dragging: Boolean) {
     _uiState.update { if (it.shadeDragging == dragging) it else it.copy(shadeDragging = dragging) }
+  }
+
+  fun dismissNotification(key: String) {
+    NotificationMonitor.dismissNotification(key)
+  }
+
+  fun clearAllNotifications() {
+    NotificationMonitor.clearAll()
+  }
+
+  fun dismissHeadsUp() {
+    NotificationMonitor.dismissHeadsUp()
+  }
+
+  fun openNotification(context: Context, item: AosNotification) {
+    NotificationMonitor.openNotification(context, item)
+    setNotificationShadeProgress(0f)
+  }
+
+  fun triggerNotificationAction(
+    context: Context,
+    item: AosNotification,
+    action: AosNotificationAction,
+  ) {
+    NotificationMonitor.triggerAction(context, item, action)
   }
 
   fun openAppContextMenu(app: InstalledApp, pageIndex: Int, itemId: String?, boundsKey: String?) {
@@ -640,24 +1047,89 @@ class LuminaViewModel : ViewModel() {
       it.copy(
         isEditMode = enabled,
         selectedReorderItemId = null,
+        editMenuOpen = if (!enabled) false else it.editMenuOpen,
         widgetDrawerOpen = if (!enabled) false else it.widgetDrawerOpen,
+        iconStyleSheetOpen = if (!enabled) false else it.iconStyleSheetOpen,
       )
     }
   }
 
-  fun setWidgetDrawerOpen(open: Boolean) {
-    _uiState.update { it.copy(widgetDrawerOpen = open) }
+  fun setEditMenuOpen(open: Boolean) {
+    _uiState.update { it.copy(editMenuOpen = open) }
   }
 
-  fun toggleWidgetVisibility(widget: WidgetType) {
-    _uiState.update { state ->
-      val next = state.visibleWidgets.toMutableSet()
-      if (next.contains(widget)) next.remove(widget) else next.add(widget)
-      state.copy(visibleWidgets = next)
+  fun setWidgetDrawerOpen(open: Boolean) {
+    _uiState.update {
+      it.copy(
+        widgetDrawerOpen = open,
+        editMenuOpen = if (open) false else it.editMenuOpen,
+      )
     }
   }
 
-  fun removeItemFromPage(pageIndex: Int, itemId: String) {
+  fun setIconStyleSheetOpen(open: Boolean) {
+    _uiState.update {
+      it.copy(
+        iconStyleSheetOpen = open,
+        editMenuOpen = if (open) false else it.editMenuOpen,
+      )
+    }
+  }
+
+  fun setWallpaperStudioOpen(open: Boolean) {
+    _uiState.update {
+      it.copy(
+        wallpaperStudioOpen = open,
+        editMenuOpen = if (open) false else it.editMenuOpen,
+      )
+    }
+  }
+
+  fun setLauncherSettingsOpen(open: Boolean) {
+    _uiState.update {
+      it.copy(
+        launcherSettingsOpen = open,
+        editMenuOpen = if (open) false else it.editMenuOpen,
+      )
+    }
+  }
+
+  fun toggleWidgetVisibility(widget: WidgetType, context: Context? = null) {
+    _uiState.update { state ->
+      val next = state.visibleWidgets.toMutableSet()
+      val adding = !next.contains(widget)
+      if (adding) next.add(widget) else next.remove(widget)
+      context?.let { SystemDeviceRepository.savePrefs(it, visibleWidgets = next) }
+      val nextItems0 =
+        if (adding) {
+          val wItem = HomeGridItem.BuiltInWidgetItem(widget)
+          if (state.page0Items.any { it.id == wItem.id }) state.page0Items
+          else listOf(wItem) + state.page0Items
+        } else {
+          state.page0Items.filterNot { it.id == "w_${widget.name}" }
+        }
+      context?.let { SystemDeviceRepository.saveOrder(it, "page0", nextItems0.map { i -> i.id }) }
+      state.copy(visibleWidgets = next, page0Items = nextItems0)
+    }
+  }
+
+  fun removeItemFromPage(pageIndex: Int, itemId: String, context: Context? = null) {
+    if (itemId.startsWith("w_")) {
+      val typeName = itemId.removePrefix("w_")
+      val wt = WidgetType.entries.firstOrNull { it.name == typeName }
+      if (wt != null) {
+        _uiState.update { state ->
+          val nextVisible = state.visibleWidgets - wt
+          context?.let { SystemDeviceRepository.savePrefs(it, visibleWidgets = nextVisible) }
+          state.copy(
+            visibleWidgets = nextVisible,
+            page0Items = state.page0Items.filterNot { it.id == itemId },
+            page1Items = state.page1Items.filterNot { it.id == itemId },
+          )
+        }
+        return
+      }
+    }
     _uiState.update { state ->
       when (pageIndex) {
         0 -> state.copy(page0Items = state.page0Items.filterNot { it.id == itemId })
@@ -722,7 +1194,7 @@ class LuminaViewModel : ViewModel() {
     }
   }
 
-  /** Persists the current app/folder order of a home page. Call when a drag finishes. */
+  /** Persists the current widget/app/folder order of a home page. Call when a drag finishes. */
   fun persistPageOrder(context: Context, pageIndex: Int) {
     val items = if (pageIndex == 0) _uiState.value.page0Items else _uiState.value.page1Items
     SystemDeviceRepository.saveOrder(context, "page$pageIndex", items.map { it.id })
@@ -773,7 +1245,13 @@ class LuminaViewModel : ViewModel() {
         openFolderId = null,
         openHubCategory = null,
         spotlightOpen = false,
+        editMenuOpen = false,
+        widgetDrawerOpen = false,
+        iconStyleSheetOpen = false,
+        wallpaperStudioOpen = false,
+        launcherSettingsOpen = false,
         controlShadeProgress = 0f,
+        notificationShadeProgress = 0f,
       )
     }
   }
@@ -783,10 +1261,12 @@ class LuminaViewModel : ViewModel() {
       it.copy(
         isAppSwitcherOpen = true,
         controlShadeProgress = 0f,
+        notificationShadeProgress = 0f,
         spotlightOpen = false,
         openFolderId = null,
         openHubCategory = null,
         contextMenuApp = null,
+        editMenuOpen = false,
       )
     }
   }

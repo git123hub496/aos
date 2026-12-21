@@ -1,25 +1,24 @@
 package com.example.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
-import com.example.ui.theme.LuminaMotion
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,16 +43,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Widgets
@@ -69,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,20 +84,20 @@ import androidx.compose.ui.unit.sp
 import com.example.model.AppCategory
 import com.example.model.FolderData
 import com.example.model.HomeGridItem
+import com.example.model.IconStyleMode
 import com.example.model.InstalledApp
 import com.example.model.WidgetProviderPreview
 import com.example.model.WidgetType
 import com.example.state.LuminaUiState
 import com.example.ui.glass.LiquidGlassSurface
 import com.example.ui.glass.LuminaSquircleShape
-import com.example.ui.glass.WallpaperArtCanvas
-import com.example.ui.glass.WallpaperPreset
 import com.example.ui.glass.compatBlur
 import com.example.ui.icons.LuminaSquircleIcon
 import com.example.ui.theme.LuminaBlue
 import com.example.ui.theme.LuminaCoral
 import com.example.ui.theme.LuminaCyan
 import com.example.ui.theme.LuminaEmerald
+import com.example.ui.theme.LuminaMotion
 
 @Composable
 fun AppHubPage(
@@ -106,6 +105,7 @@ fun AppHubPage(
   onLaunchApp: (InstalledApp) -> Unit,
   onOpenCategory: (AppCategory) -> Unit,
   onOpenSpotlight: () -> Unit,
+  onOpenAppContextMenu: (InstalledApp, String) -> Unit,
   onRecordIconBounds: (String, Rect) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -194,10 +194,22 @@ fun AppHubPage(
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                   apps.getOrNull(0)?.let { app ->
-                    HubTileAppIcon(app = app, onLaunch = onLaunchApp, onRecordBounds = onRecordIconBounds)
+                    HubTileAppIcon(
+                      app = app,
+                      state = state,
+                      onLaunch = onLaunchApp,
+                      onLongPress = onOpenAppContextMenu,
+                      onRecordBounds = onRecordIconBounds,
+                    )
                   } ?: Spacer(modifier = Modifier.size(62.dp))
                   apps.getOrNull(1)?.let { app ->
-                    HubTileAppIcon(app = app, onLaunch = onLaunchApp, onRecordBounds = onRecordIconBounds)
+                    HubTileAppIcon(
+                      app = app,
+                      state = state,
+                      onLaunch = onLaunchApp,
+                      onLongPress = onOpenAppContextMenu,
+                      onRecordBounds = onRecordIconBounds,
+                    )
                   } ?: Spacer(modifier = Modifier.size(62.dp))
                 }
                 Row(
@@ -205,7 +217,13 @@ fun AppHubPage(
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                   apps.getOrNull(2)?.let { app ->
-                    HubTileAppIcon(app = app, onLaunch = onLaunchApp, onRecordBounds = onRecordIconBounds)
+                    HubTileAppIcon(
+                      app = app,
+                      state = state,
+                      onLaunch = onLaunchApp,
+                      onLongPress = onOpenAppContextMenu,
+                      onRecordBounds = onRecordIconBounds,
+                    )
                   } ?: Spacer(modifier = Modifier.size(62.dp))
 
                   if (apps.size > 3) {
@@ -229,7 +247,13 @@ fun AppHubPage(
                           horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                           clusterApps.take(2).forEach { mini ->
-                            LuminaSquircleIcon(app = mini, size = 21.dp)
+                            LuminaSquircleIcon(
+                              app = mini,
+                              size = 21.dp,
+                              iconStyle = state.iconStyle,
+                              iconTintColor = state.iconTint.color,
+                              styledBitmap = state.styledIcons[mini.id],
+                            )
                           }
                         }
                         Row(
@@ -237,7 +261,13 @@ fun AppHubPage(
                           horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                           clusterApps.drop(2).take(2).forEach { mini ->
-                            LuminaSquircleIcon(app = mini, size = 21.dp)
+                            LuminaSquircleIcon(
+                              app = mini,
+                              size = 21.dp,
+                              iconStyle = state.iconStyle,
+                              iconTintColor = state.iconTint.color,
+                              styledBitmap = state.styledIcons[mini.id],
+                            )
                           }
                         }
                       }
@@ -262,27 +292,37 @@ fun AppHubPage(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HubTileAppIcon(
   app: InstalledApp,
+  state: LuminaUiState,
   onLaunch: (InstalledApp) -> Unit,
+  onLongPress: (InstalledApp, String) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
 ) {
   val key = "hub_${app.id}"
   LuminaSquircleIcon(
     app = app,
     size = 62.dp,
+    iconStyle = state.iconStyle,
+    iconTintColor = state.iconTint.color,
+    styledBitmap = state.styledIcons[app.id],
     modifier =
       Modifier
         .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
         .testTag("hub_app_${app.packageName}")
-        .clickable { onLaunch(app) },
+        .combinedClickable(
+          onClick = { onLaunch(app) },
+          onLongClick = { onLongPress(app, key) },
+        ),
   )
 }
 
 @Composable
 fun FolderExpandedOverlay(
   folder: FolderData?,
+  state: LuminaUiState,
   onDismiss: () -> Unit,
   onRename: (String, String) -> Unit,
   onLaunchApp: (InstalledApp) -> Unit,
@@ -355,7 +395,13 @@ fun FolderExpandedOverlay(
                     .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
                     .clickable { onLaunchApp(app) },
               ) {
-                LuminaSquircleIcon(app = app, size = 60.dp)
+                LuminaSquircleIcon(
+                  app = app,
+                  size = 60.dp,
+                  iconStyle = state.iconStyle,
+                  iconTintColor = state.iconTint.color,
+                  styledBitmap = state.styledIcons[app.id],
+                )
                 Text(
                   text = app.title,
                   style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
@@ -376,8 +422,13 @@ fun HubCategoryExpandedOverlay(
   category: AppCategory?,
   installedApps: List<InstalledApp>,
   savedOrder: List<String>,
+  iconStyle: IconStyleMode,
+  iconTintColor: Color?,
+  styledIcons: Map<String, ImageBitmap>,
   onMoveApp: (AppCategory, List<String>, Int, Int) -> Unit,
   onPersistOrder: (AppCategory) -> Unit,
+  onOpenAppContextMenu: (InstalledApp, String) -> Unit,
+  onDismissAppContextMenu: () -> Unit,
   onDismiss: () -> Unit,
   onLaunchApp: (InstalledApp) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
@@ -427,18 +478,20 @@ fun HubCategoryExpandedOverlay(
           style = MaterialTheme.typography.headlineMedium.copy(color = Color.White),
         )
         LiquidGlassSurface(
-          modifier = Modifier.fillMaxWidth().height(320.dp),
+          modifier = Modifier.fillMaxWidth().height(340.dp),
           shape = LuminaSquircleShape,
           blurRadius = 28.dp,
         ) {
           val ids = apps.map { it.id }
-          // Long-press an app and drag to reorder; the others slide aside as you go.
+          // Long-press an app to open menu (Uninstall/Open) or slide to reorder inside category.
           ReorderableGrid(
             items = apps,
             key = { it.id },
             columns = 3,
             dragEnabled = true,
             userScrollEnabled = true,
+            onItemLongPress = { app, _ -> onOpenAppContextMenu(app, "cat_app_${app.id}") },
+            onDragBegin = onDismissAppContextMenu,
             onMove = { from, to -> onMoveApp(category, ids, from, to) },
             onDragEnd = { onPersistOrder(category) },
             horizontalSpacing = 16.dp,
@@ -455,7 +508,13 @@ fun HubCategoryExpandedOverlay(
                   .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
                   .clickable { onLaunchApp(app) },
             ) {
-              LuminaSquircleIcon(app = app, size = 60.dp)
+              LuminaSquircleIcon(
+                app = app,
+                size = 60.dp,
+                iconStyle = iconStyle,
+                iconTintColor = iconTintColor,
+                styledBitmap = styledIcons[app.id],
+              )
               Text(
                 text = app.title,
                 style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
@@ -477,11 +536,6 @@ fun EditModeWidgetWallpaperSheet(
   onDismiss: () -> Unit,
   onToggleWidget: (WidgetType) -> Unit,
   onSelectAndroidWidget: (WidgetProviderPreview) -> Unit,
-  onSelectWallpaper: (WallpaperPreset) -> Unit,
-  onPickCustomPhoto: () -> Unit,
-  onToggleTheme: () -> Unit,
-  onToggleEdgeOverlay: () -> Unit,
-  onRequestDefaultHome: () -> Unit,
   onRestoreApp: (InstalledApp) -> Unit,
 ) {
   AnimatedVisibility(
@@ -542,7 +596,7 @@ fun EditModeWidgetWallpaperSheet(
             ) {
               Icon(Icons.Rounded.Widgets, contentDescription = null, tint = LuminaCyan)
               Text(
-                text = "Customize Home",
+                text = "Add Widgets & Apps",
                 style = MaterialTheme.typography.titleLarge.copy(color = Color.White),
               )
             }
@@ -555,7 +609,6 @@ fun EditModeWidgetWallpaperSheet(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
           ) {
-            // Built-in Liquid Glass Widgets with Live Previews
             item {
               Text(
                 text = "aOS Glass Widgets",
@@ -564,24 +617,20 @@ fun EditModeWidgetWallpaperSheet(
             }
 
             item {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-              ) {
-                WidgetType.entries.forEach { widget ->
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(WidgetType.entries, key = { it.name }) { widget ->
                   val enabled = state.visibleWidgets.contains(widget)
                   BuiltInWidgetPreviewCard(
                     widget = widget,
                     enabled = enabled,
                     state = state,
                     onClick = { onToggleWidget(widget) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.width(154.dp),
                   )
                 }
               }
             }
 
-            // Real Android Device Widgets with Real Previews
             item {
               Text(
                 text = "Android Widgets",
@@ -618,220 +667,6 @@ fun EditModeWidgetWallpaperSheet(
               }
             }
 
-            // Wallpaper & Background Picker
-            item {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  text = "Wallpaper & Glass",
-                  style = MaterialTheme.typography.titleMedium.copy(color = Color.White.copy(alpha = 0.9f)),
-                )
-                LiquidGlassSurface(
-                  modifier = Modifier.clickable(onClick = onToggleTheme),
-                  shape = RoundedCornerShape(50),
-                  blurRadius = 16.dp,
-                ) {
-                  Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Icon(
-                      imageVector = if (state.isMidnightMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                      contentDescription = "Theme",
-                      tint = Color.White,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                      text = if (state.isMidnightMode) "Midnight" else "Daylight",
-                      style = MaterialTheme.typography.labelMedium.copy(color = Color.White),
-                    )
-                  }
-                }
-              }
-            }
-
-            item {
-              val presets = remember {
-                WallpaperPreset.entries.filter { it != WallpaperPreset.CUSTOM_PHOTO }
-              }
-              LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-              ) {
-                item(key = "pick_photo") {
-                  val selected = state.wallpaperPreset == WallpaperPreset.CUSTOM_PHOTO
-                  Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.width(88.dp).clickable(onClick = onPickCustomPhoto),
-                  ) {
-                    LiquidGlassSurface(
-                      modifier =
-                        Modifier
-                          .width(88.dp)
-                          .height(124.dp)
-                          .then(
-                            if (selected) Modifier.border(2.dp, LuminaCyan, LuminaSquircleShape)
-                            else Modifier,
-                          ),
-                      shape = LuminaSquircleShape,
-                      blurRadius = 16.dp,
-                    ) {
-                      Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(8.dp),
-                      ) {
-                        Icon(
-                          imageVector = Icons.Rounded.PhotoLibrary,
-                          contentDescription = "Choose Photo",
-                          tint = Color.White,
-                          modifier = Modifier.size(28.dp),
-                        )
-                        Text(
-                          text = "Photo",
-                          style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
-                        )
-                      }
-                    }
-                    Text(
-                      text = "My Photo",
-                      style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
-                      maxLines = 1,
-                    )
-                  }
-                }
-
-                items(presets, key = { it.name }) { preset ->
-                  val selected = state.wallpaperPreset == preset
-                  Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.width(88.dp).clickable { onSelectWallpaper(preset) },
-                  ) {
-                    Box(
-                      modifier =
-                        Modifier
-                          .width(88.dp)
-                          .height(124.dp)
-                          .clip(LuminaSquircleShape)
-                          .then(
-                            if (selected) Modifier.border(2.5.dp, LuminaCyan, LuminaSquircleShape)
-                            else Modifier.border(1.dp, Color.White.copy(alpha = 0.3f), LuminaSquircleShape),
-                          ),
-                    ) {
-                      WallpaperArtCanvas(
-                        preset = preset,
-                        customBitmap = null,
-                        isMidnight = state.isMidnightMode,
-                      )
-                      if (selected) {
-                        Icon(
-                          imageVector = Icons.Rounded.Check,
-                          contentDescription = "Selected",
-                          tint = Color.White,
-                          modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(18.dp),
-                        )
-                      }
-                    }
-                    Text(
-                      text = preset.title,
-                      style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                }
-              }
-            }
-
-            // System Launcher & Global Top-Edge Shade
-            item {
-              Text(
-                text = "Launcher & System Bar",
-                style = MaterialTheme.typography.titleMedium.copy(color = Color.White.copy(alpha = 0.9f)),
-              )
-            }
-
-            item {
-              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LiquidGlassSurface(
-                  modifier = Modifier.fillMaxWidth().clickable(onClick = onRequestDefaultHome),
-                  shape = LuminaSquircleShape,
-                  blurRadius = 18.dp,
-                  tintColor = if (state.isDefaultHomeApp) LuminaEmerald else null,
-                ) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                      Icon(Icons.Rounded.Home, contentDescription = null, tint = Color.White)
-                      Column {
-                        Text(
-                          text = "Default Home Launcher",
-                          style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
-                        )
-                        Text(
-                          text = if (state.isDefaultHomeApp) "aOS is active as Home app" else "Tap to set aOS as your Home app",
-                          style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.72f)),
-                        )
-                      }
-                    }
-                    Icon(
-                      imageVector = if (state.isDefaultHomeApp) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.OpenInNew,
-                      contentDescription = null,
-                      tint = Color.White,
-                    )
-                  }
-                }
-
-                LiquidGlassSurface(
-                  modifier = Modifier.fillMaxWidth().clickable(onClick = onToggleEdgeOverlay),
-                  shape = LuminaSquircleShape,
-                  blurRadius = 18.dp,
-                  tintColor = if (state.edgeOverlayEnabled) LuminaBlue else null,
-                ) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                      Icon(Icons.Rounded.Layers, contentDescription = null, tint = Color.White)
-                      Column {
-                        Text(
-                          text = "System Control Center",
-                          style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
-                        )
-                        Text(
-                          text =
-                            if (state.edgeOverlayEnabled) "On: pull down top-right over any app"
-                            else "Enable in Accessibility settings",
-                          style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.72f)),
-                        )
-                      }
-                    }
-                    Icon(
-                      imageVector = if (state.edgeOverlayEnabled) Icons.Rounded.Check else Icons.Rounded.Add,
-                      contentDescription = null,
-                      tint = Color.White,
-                    )
-                  }
-                }
-              }
-            }
-
             if (hiddenApps.isNotEmpty()) {
               item {
                 Text(
@@ -855,7 +690,13 @@ fun EditModeWidgetWallpaperSheet(
                       horizontalArrangement = Arrangement.spacedBy(10.dp),
                       modifier = Modifier.weight(1f),
                     ) {
-                      LuminaSquircleIcon(app = app, size = 34.dp)
+                      LuminaSquircleIcon(
+                        app = app,
+                        size = 34.dp,
+                        iconStyle = state.iconStyle,
+                        iconTintColor = state.iconTint.color,
+                        styledBitmap = state.styledIcons[app.id],
+                      )
                       Text(
                         text = app.title,
                         style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
@@ -886,7 +727,8 @@ private fun BuiltInWidgetPreviewCard(
   LiquidGlassSurface(
     modifier =
       modifier
-        .height(104.dp)
+        .height(112.dp)
+        .testTag("widget_preview_${widget.name}")
         .clickable(onClick = onClick)
         .then(
           if (enabled) Modifier.border(1.5.dp, LuminaCyan, LuminaSquircleShape)
@@ -894,7 +736,7 @@ private fun BuiltInWidgetPreviewCard(
         ),
     shape = LuminaSquircleShape,
     blurRadius = 20.dp,
-    tintColor = if (widget == WidgetType.WEATHER) LuminaBlue else null,
+    tintColor = if (widget == WidgetType.WEATHER || widget == WidgetType.MUSIC) LuminaBlue else null,
   ) {
     Column(
       modifier = Modifier.fillMaxSize().padding(12.dp),
@@ -908,6 +750,8 @@ private fun BuiltInWidgetPreviewCard(
         Text(
           text = widget.title,
           style = MaterialTheme.typography.labelLarge.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
         Icon(
           imageVector = if (enabled) Icons.Rounded.Check else Icons.Rounded.Add,
@@ -916,29 +760,70 @@ private fun BuiltInWidgetPreviewCard(
           modifier = Modifier.size(16.dp),
         )
       }
-      if (widget == WidgetType.WEATHER) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-          Text(
-            text = state.weather.tempF?.let { "${it}° ${state.weather.cityName}" } ?: state.weather.cityName,
-            style = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+      when (widget) {
+        WidgetType.WEATHER -> {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Text(
+              text = state.weather.tempF?.let { "${it}° ${state.weather.cityName}" } ?: state.weather.cityName,
+              style = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
-      } else {
-        Column {
-          Text(
-            text = state.currentDateLabel,
-            style = MaterialTheme.typography.labelSmall.copy(color = LuminaCoral, fontWeight = FontWeight.Bold),
-          )
-          Text(
-            text = state.currentDayNumber,
-            style = MaterialTheme.typography.titleLarge.copy(color = Color.White),
-          )
+        WidgetType.CALENDAR -> {
+          Column {
+            Text(
+              text = state.currentDateLabel,
+              style = MaterialTheme.typography.labelSmall.copy(color = LuminaCoral, fontWeight = FontWeight.Bold),
+            )
+            Text(
+              text = state.currentDayNumber,
+              style = MaterialTheme.typography.titleLarge.copy(color = Color.White),
+            )
+          }
+        }
+        WidgetType.CLOCK -> {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Rounded.AccessTime, contentDescription = null, tint = LuminaCyan, modifier = Modifier.size(20.dp))
+            Text(
+              text = state.currentTimeText,
+              style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
+            )
+          }
+        }
+        WidgetType.BATTERY -> {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = LuminaEmerald, modifier = Modifier.size(20.dp))
+            Text(
+              text = "${state.batteryPercent}%",
+              style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
+            )
+          }
+        }
+        WidgetType.MUSIC -> {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Text(
+              text = state.nowPlaying?.title?.ifBlank { "Now Playing" } ?: "Now Playing",
+              style = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
       }
     }
@@ -1014,10 +899,12 @@ fun AppContextMenuOverlay(
   rootWidthPx: Float,
   rootHeightPx: Float,
   canRemove: Boolean,
+  state: LuminaUiState,
   onDismiss: () -> Unit,
   onOpenApp: (InstalledApp) -> Unit,
   onEnterEditMode: () -> Unit,
   onRemoveApp: () -> Unit,
+  onUninstallApp: (InstalledApp) -> Unit,
 ) {
   val morphProgress by animateFloatAsState(
     targetValue = if (app != null) 1f else 0f,
@@ -1077,7 +964,13 @@ fun AppContextMenuOverlay(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        LuminaSquircleIcon(app = app, size = 62.dp)
+        LuminaSquircleIcon(
+          app = app,
+          size = 62.dp,
+          iconStyle = state.iconStyle,
+          iconTintColor = state.iconTint.color,
+          styledBitmap = state.styledIcons[app.id],
+        )
         Column {
           Text(
             text = app.title,
@@ -1104,6 +997,7 @@ fun AppContextMenuOverlay(
             label = "Open ${app.title}",
             icon = Icons.AutoMirrored.Rounded.OpenInNew,
             tint = Color.White,
+            testTag = "ctx_menu_open",
             onClick = { onOpenApp(app) },
           )
           Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
@@ -1111,17 +1005,27 @@ fun AppContextMenuOverlay(
             label = "Edit Home Screen",
             icon = Icons.Rounded.Edit,
             tint = Color.White,
+            testTag = "ctx_menu_edit",
             onClick = onEnterEditMode,
           )
           if (canRemove) {
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
             ContextMenuActionRow(
-              label = "Remove App",
+              label = "Remove from Home",
               icon = Icons.Rounded.DeleteOutline,
-              tint = Color(0xFFFF6961),
+              tint = Color(0xFFFFB454),
+              testTag = "ctx_menu_remove",
               onClick = onRemoveApp,
             )
           }
+          Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
+          ContextMenuActionRow(
+            label = "Uninstall App",
+            icon = Icons.Rounded.DeleteForever,
+            tint = Color(0xFFFF6961),
+            testTag = "ctx_menu_uninstall",
+            onClick = { onUninstallApp(app) },
+          )
         }
       }
     }
@@ -1133,12 +1037,14 @@ private fun ContextMenuActionRow(
   label: String,
   icon: androidx.compose.ui.graphics.vector.ImageVector,
   tint: Color,
+  testTag: String,
   onClick: () -> Unit,
 ) {
   Row(
     modifier =
       Modifier
         .fillMaxWidth()
+        .testTag(testTag)
         .clickable(onClick = onClick)
         .padding(horizontal = 18.dp, vertical = 14.dp),
     horizontalArrangement = Arrangement.SpaceBetween,

@@ -9,13 +9,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.model.IconStyleMode
 import com.example.model.InstalledApp
 import com.example.ui.glass.LiquidGlassSurface
 import com.example.ui.glass.LuminaSquircleShape
@@ -24,29 +27,47 @@ import com.example.ui.glass.LuminaSquircleShape
 fun LuminaSquircleIcon(
   app: InstalledApp,
   size: Dp = 62.dp,
+  iconStyle: IconStyleMode = IconStyleMode.DEFAULT,
+  iconTintColor: Color? = null,
+  styledBitmap: ImageBitmap? = null,
   modifier: Modifier = Modifier,
 ) {
+  val isGlass = iconStyle == IconStyleMode.GLASS
+  val isDark = iconStyle == IconStyleMode.DARK
+
+  val effectiveBitmap =
+    remember(app.id, app.icon, iconStyle, iconTintColor, styledBitmap) {
+      styledBitmap ?: IconThemeEngine.transformIcon(app.icon, iconStyle, iconTintColor)
+    }
+
+  val containerBg =
+    when {
+      isGlass -> Color.Transparent
+      isDark -> Color(0xFF141822)
+      else -> app.iconBgColor
+    }
+
   LiquidGlassSurface(
     modifier = modifier.size(size),
     shape = LuminaSquircleShape,
-    blurRadius = 20.dp,
-    tintColor = null,
+    blurRadius = if (isGlass) 24.dp else 20.dp,
+    tintColor = if (isGlass) iconTintColor else null,
     elevationShadow = 10.dp,
-    refractionStrength = 10f,
-    // The opaque app art covers the glass, so sampling a backdrop here would be wasted GPU work.
-    showBackdrop = false,
+    refractionStrength = if (isGlass) 14f else 10f,
+    // Sample live backdrop when Glass mode is selected so icons look genuinely translucent.
+    showBackdrop = isGlass,
   ) {
     Box(
       modifier =
         Modifier
           .fillMaxSize()
           .clip(LuminaSquircleShape)
-          .background(app.iconBgColor),
+          .background(containerBg),
       contentAlignment = Alignment.Center,
     ) {
-      if (app.icon != null) {
+      if (effectiveBitmap != null) {
         Image(
-          bitmap = app.icon,
+          bitmap = effectiveBitmap,
           contentDescription = app.title,
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize(),
@@ -55,7 +76,7 @@ fun LuminaSquircleIcon(
         Icon(
           imageVector = Icons.Rounded.Apps,
           contentDescription = app.title,
-          tint = Color(0xFF0F172A),
+          tint = if (isGlass || isDark) (iconTintColor ?: Color.White) else Color(0xFF0F172A),
           modifier = Modifier.size(size * 0.52f),
         )
       }

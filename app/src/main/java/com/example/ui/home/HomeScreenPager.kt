@@ -1,17 +1,20 @@
 package com.example.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,24 +27,20 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.animation.core.spring
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,10 +55,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.AddedAndroidWidget
 import com.example.model.AppCategory
 import com.example.model.FolderData
 import com.example.model.HomeGridItem
@@ -71,8 +69,8 @@ import com.example.ui.glass.LuminaSquircleShape
 import com.example.ui.icons.LuminaSquircleIcon
 import com.example.ui.theme.LuminaCyan
 import com.example.widgets.LauncherWidgetHostManager
-import kotlin.math.roundToInt
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LuminaHomeWorkspace(
   state: LuminaUiState,
@@ -82,21 +80,23 @@ fun LuminaHomeWorkspace(
   onLaunchApp: (InstalledApp) -> Unit,
   onWeatherWidgetClick: () -> Unit,
   onCalendarWidgetClick: () -> Unit,
+  onClockWidgetClick: () -> Unit,
+  onBatteryWidgetClick: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onSkipNext: () -> Unit,
+  onSkipPrev: () -> Unit,
+  onOpenMusicPlayer: () -> Unit,
   onOpenFolder: (String) -> Unit,
   onOpenCategory: (AppCategory) -> Unit,
   onOpenSpotlight: () -> Unit,
   onOpenAppContextMenu: (InstalledApp, Int, String?, String?) -> Unit,
+  onDismissAppContextMenu: () -> Unit,
   onEnterEditMode: () -> Unit,
   onExitEditMode: () -> Unit,
-  onOpenWidgetDrawer: () -> Unit,
+  onToggleEditMenu: () -> Unit,
   onRemoveItem: (Int, String) -> Unit,
   onMoveGridItem: (Int, Int, Int) -> Unit,
   onPersistPageOrder: (Int) -> Unit,
-  onMoveWidget: (List<String>, Int, Int) -> Unit,
-  onPersistWidgetOrder: () -> Unit,
-  onMoveHubApp: (AppCategory, List<String>, Int, Int) -> Unit,
-  onPersistHubOrder: (AppCategory) -> Unit,
-  onToggleWidget: (WidgetType) -> Unit,
   onRemoveAndroidWidget: (Int) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
   modifier: Modifier = Modifier,
@@ -113,7 +113,7 @@ fun LuminaHomeWorkspace(
         .padding(top = safeTop + 6.dp, bottom = navBottom + 10.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    // Top Edit Mode Controls (+ Edit / Done)
+    // Top Edit Mode Controls (Edit -> Style Menu / Done)
     AnimatedVisibility(
       visible = state.isEditMode,
       enter = fadeIn(),
@@ -129,17 +129,17 @@ fun LuminaHomeWorkspace(
             Modifier
               .height(36.dp)
               .testTag("edit_add_btn")
-              .clickable(onClick = onOpenWidgetDrawer),
+              .clickable(onClick = onToggleEditMenu),
           shape = RoundedCornerShape(50),
           blurRadius = 24.dp,
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Edit home", tint = Color.White, modifier = Modifier.size(18.dp))
-            Text("Edit", style = MaterialTheme.typography.labelMedium.copy(color = Color.White))
+            Icon(Icons.Rounded.Edit, contentDescription = "Edit home", tint = Color.White, modifier = Modifier.size(16.dp))
+            Text("Edit", style = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold))
           }
         }
 
@@ -161,7 +161,7 @@ fun LuminaHomeWorkspace(
       }
     }
 
-    // Dynamic Horizontal Pager: 2 pages (Home, App Library) unless Page 2 has items/widgets
+    // Dynamic Horizontal Pager: Home Page(s) + App Library
     HorizontalPager(
       state = pagerState,
       flingBehavior =
@@ -195,35 +195,52 @@ fun LuminaHomeWorkspace(
     ) { page ->
       when {
         page == 0 ->
-          HomePageZero(
+          UnifiedHomeGridPage(
+            items = state.page0Items,
+            pageIndex = 0,
             state = state,
             widgetHostManager = widgetHostManager,
             onLaunchApp = onLaunchApp,
             onWeatherClick = onWeatherWidgetClick,
             onCalendarClick = onCalendarWidgetClick,
+            onClockClick = onClockWidgetClick,
+            onBatteryClick = onBatteryWidgetClick,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipNext = onSkipNext,
+            onSkipPrev = onSkipPrev,
+            onOpenMusicPlayer = onOpenMusicPlayer,
             onOpenFolder = onOpenFolder,
             onOpenAppContextMenu = { app, itemId, key -> onOpenAppContextMenu(app, 0, itemId, key) },
+            onDismissAppContextMenu = onDismissAppContextMenu,
+            onEnterEditMode = onEnterEditMode,
             onRemoveItem = { id -> onRemoveItem(0, id) },
             onMoveItem = { from, to -> onMoveGridItem(0, from, to) },
             onPersistOrder = { onPersistPageOrder(0) },
-            onMoveWidget = onMoveWidget,
-            onPersistWidgetOrder = onPersistWidgetOrder,
-            onToggleWidget = onToggleWidget,
             onRemoveAndroidWidget = onRemoveAndroidWidget,
             onRecordBounds = onRecordBounds,
           )
         hasPageOne && page == 1 ->
-          HomePageOne(
+          UnifiedHomeGridPage(
+            items = state.page1Items,
+            pageIndex = 1,
             state = state,
             widgetHostManager = widgetHostManager,
             onLaunchApp = onLaunchApp,
+            onWeatherClick = onWeatherWidgetClick,
+            onCalendarClick = onCalendarWidgetClick,
+            onClockClick = onClockWidgetClick,
+            onBatteryClick = onBatteryWidgetClick,
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipNext = onSkipNext,
+            onSkipPrev = onSkipPrev,
+            onOpenMusicPlayer = onOpenMusicPlayer,
             onOpenFolder = onOpenFolder,
             onOpenAppContextMenu = { app, itemId, key -> onOpenAppContextMenu(app, 1, itemId, key) },
+            onDismissAppContextMenu = onDismissAppContextMenu,
+            onEnterEditMode = onEnterEditMode,
             onRemoveItem = { id -> onRemoveItem(1, id) },
             onMoveItem = { from, to -> onMoveGridItem(1, from, to) },
             onPersistOrder = { onPersistPageOrder(1) },
-            onMoveWidget = onMoveWidget,
-            onPersistWidgetOrder = onPersistWidgetOrder,
             onRemoveAndroidWidget = onRemoveAndroidWidget,
             onRecordBounds = onRecordBounds,
           )
@@ -233,6 +250,7 @@ fun LuminaHomeWorkspace(
             onLaunchApp = onLaunchApp,
             onOpenCategory = onOpenCategory,
             onOpenSpotlight = onOpenSpotlight,
+            onOpenAppContextMenu = { app, key -> onOpenAppContextMenu(app, -1, null, key) },
             onRecordIconBounds = onRecordBounds,
           )
       }
@@ -273,7 +291,7 @@ fun LuminaHomeWorkspace(
       Spacer(modifier = Modifier.height(8.dp))
     }
 
-    // Floating Liquid Glass Dock (4 real installed apps at 60dp matching 4x4 grid size)
+    // Floating Liquid Glass Dock
     LiquidGlassSurface(
       modifier =
         Modifier
@@ -293,12 +311,18 @@ fun LuminaHomeWorkspace(
           val key = "dock_${app.id}"
           LuminaSquircleIcon(
             app = app,
-            size = 62.dp,
+            size = state.iconSize.iconDp.dp,
+            iconStyle = state.iconStyle,
+            iconTintColor = state.iconTint.color,
+            styledBitmap = state.styledIcons[app.id],
             modifier =
               Modifier
                 .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
                 .testTag("dock_app_${app.packageName}")
-                .clickable { onLaunchApp(app) },
+                .combinedClickable(
+                  onClick = { onLaunchApp(app) },
+                  onLongClick = { onOpenAppContextMenu(app, -1, null, key) },
+                ),
           )
         }
       }
@@ -306,315 +330,188 @@ fun LuminaHomeWorkspace(
   }
 }
 
-/** One reorderable widget on a home page. */
-private sealed interface WidgetEntry {
-  val id: String
-  val span: Int
-
-  data class BuiltIn(val type: WidgetType) : WidgetEntry {
-    override val id = "w_${type.name}"
-    override val span = 1
-  }
-
-  data class Android(val widget: AddedAndroidWidget) : WidgetEntry {
-    override val id = "a_${widget.appWidgetId}"
-    override val span = 2
-  }
-}
-
 @Composable
-private fun HomeWidgetsGrid(
-  entries: List<WidgetEntry>,
-  state: LuminaUiState,
-  widgetHostManager: LauncherWidgetHostManager,
-  onWeatherClick: () -> Unit,
-  onCalendarClick: () -> Unit,
-  onToggleWidget: (WidgetType) -> Unit,
-  onRemoveAndroidWidget: (Int) -> Unit,
-  onMoveWidget: (List<String>, Int, Int) -> Unit,
-  onPersistWidgetOrder: () -> Unit,
-) {
-  if (entries.isEmpty()) return
-  val ids = entries.map { it.id }
-  ReorderableGrid(
-    items = entries,
-    key = { it.id },
-    columns = 2,
-    dragEnabled = state.isEditMode,
-    onMove = { from, to -> onMoveWidget(ids, from, to) },
-    onDragEnd = onPersistWidgetOrder,
-    horizontalSpacing = 18.dp,
-    verticalSpacing = 12.dp,
-    spanOf = { it.span },
-  ) { entry, _ ->
-    Box(modifier = Modifier.fillMaxWidth()) {
-      when (entry) {
-        is WidgetEntry.BuiltIn ->
-          when (entry.type) {
-            WidgetType.WEATHER -> {
-              WeatherWidgetCard(state = state, onClick = { if (!state.isEditMode) onWeatherClick() })
-              if (state.isEditMode) MinusRemoveBadge(onClick = { onToggleWidget(WidgetType.WEATHER) })
-            }
-            WidgetType.CALENDAR -> {
-              CalendarAgendaWidgetCard(state = state, onClick = { if (!state.isEditMode) onCalendarClick() })
-              if (state.isEditMode) MinusRemoveBadge(onClick = { onToggleWidget(WidgetType.CALENDAR) })
-            }
-          }
-        is WidgetEntry.Android -> {
-          AndroidWidgetHostCard(
-            widget = entry.widget,
-            hostManager = widgetHostManager,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          if (state.isEditMode) {
-            MinusRemoveBadge(onClick = { onRemoveAndroidWidget(entry.widget.appWidgetId) })
-          }
-        }
-      }
-    }
-  }
-}
-
-private fun orderedWidgets(
-  entries: List<WidgetEntry>,
-  saved: List<String>,
-): List<WidgetEntry> {
-  if (saved.isEmpty()) return entries
-  val rank = saved.withIndex().associate { it.value to it.index }
-  return entries.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
-}
-
-@Composable
-private fun HomePageZero(
-  state: LuminaUiState,
-  widgetHostManager: LauncherWidgetHostManager,
-  onLaunchApp: (InstalledApp) -> Unit,
-  onWeatherClick: () -> Unit,
-  onCalendarClick: () -> Unit,
-  onOpenFolder: (String) -> Unit,
-  onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
-  onRemoveItem: (String) -> Unit,
-  onMoveItem: (Int, Int) -> Unit,
-  onPersistOrder: () -> Unit,
-  onMoveWidget: (List<String>, Int, Int) -> Unit,
-  onPersistWidgetOrder: () -> Unit,
-  onToggleWidget: (WidgetType) -> Unit,
-  onRemoveAndroidWidget: (Int) -> Unit,
-  onRecordBounds: (String, Rect) -> Unit,
-) {
-  val page0AndroidWidgets = remember(state.addedAndroidWidgets) {
-    state.addedAndroidWidgets.filter { it.pageIndex == 0 }
-  }
-  val maxGridSlots = if (page0AndroidWidgets.isNotEmpty()) 8 else 16
-
-  val widgetEntries =
-    remember(state.visibleWidgets, page0AndroidWidgets, state.widgetOrder) {
-      val all =
-        buildList<WidgetEntry> {
-          if (state.visibleWidgets.contains(WidgetType.WEATHER)) add(WidgetEntry.BuiltIn(WidgetType.WEATHER))
-          if (state.visibleWidgets.contains(WidgetType.CALENDAR)) add(WidgetEntry.BuiltIn(WidgetType.CALENDAR))
-          page0AndroidWidgets.take(1).forEach { add(WidgetEntry.Android(it)) }
-        }
-      orderedWidgets(all, state.widgetOrder)
-    }
-
-  Column(
-    modifier =
-      Modifier
-        .fillMaxSize()
-        .padding(horizontal = 20.dp, vertical = 2.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    HomeWidgetsGrid(
-      entries = widgetEntries,
-      state = state,
-      widgetHostManager = widgetHostManager,
-      onWeatherClick = onWeatherClick,
-      onCalendarClick = onCalendarClick,
-      onToggleWidget = onToggleWidget,
-      onRemoveAndroidWidget = onRemoveAndroidWidget,
-      onMoveWidget = onMoveWidget,
-      onPersistWidgetOrder = onPersistWidgetOrder,
-    )
-
-    HomeGridRows(
-      items = state.page0Items.take(maxGridSlots),
-      isEditMode = state.isEditMode,
-      onLaunchApp = onLaunchApp,
-      onOpenFolder = onOpenFolder,
-      onOpenAppContextMenu = onOpenAppContextMenu,
-      onRemoveItem = onRemoveItem,
-      onMoveItem = onMoveItem,
-      onPersistOrder = onPersistOrder,
-      onRecordBounds = onRecordBounds,
-    )
-  }
-}
-
-@Composable
-private fun HomePageOne(
-  state: LuminaUiState,
-  widgetHostManager: LauncherWidgetHostManager,
-  onLaunchApp: (InstalledApp) -> Unit,
-  onOpenFolder: (String) -> Unit,
-  onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
-  onRemoveItem: (String) -> Unit,
-  onMoveItem: (Int, Int) -> Unit,
-  onPersistOrder: () -> Unit,
-  onMoveWidget: (List<String>, Int, Int) -> Unit,
-  onPersistWidgetOrder: () -> Unit,
-  onRemoveAndroidWidget: (Int) -> Unit,
-  onRecordBounds: (String, Rect) -> Unit,
-) {
-  val page1AndroidWidgets = remember(state.addedAndroidWidgets) {
-    state.addedAndroidWidgets.filter { it.pageIndex == 1 }
-  }
-  val maxGridSlots = if (page1AndroidWidgets.isNotEmpty()) 12 else 20
-  val widgetEntries =
-    remember(page1AndroidWidgets, state.widgetOrder) {
-      orderedWidgets(
-        page1AndroidWidgets.take(2).map { WidgetEntry.Android(it) },
-        state.widgetOrder,
-      )
-    }
-
-  Column(
-    modifier =
-      Modifier
-        .fillMaxSize()
-        .padding(horizontal = 20.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(14.dp),
-  ) {
-    HomeWidgetsGrid(
-      entries = widgetEntries,
-      state = state,
-      widgetHostManager = widgetHostManager,
-      onWeatherClick = {},
-      onCalendarClick = {},
-      onToggleWidget = {},
-      onRemoveAndroidWidget = onRemoveAndroidWidget,
-      onMoveWidget = onMoveWidget,
-      onPersistWidgetOrder = onPersistWidgetOrder,
-    )
-
-    HomeGridRows(
-      items = state.page1Items.take(maxGridSlots),
-      isEditMode = state.isEditMode,
-      onLaunchApp = onLaunchApp,
-      onOpenFolder = onOpenFolder,
-      onOpenAppContextMenu = onOpenAppContextMenu,
-      onRemoveItem = onRemoveItem,
-      onMoveItem = onMoveItem,
-      onPersistOrder = onPersistOrder,
-      onRecordBounds = onRecordBounds,
-    )
-  }
-}
-
-@Composable
-private fun HomeGridRows(
+private fun UnifiedHomeGridPage(
   items: List<HomeGridItem>,
-  isEditMode: Boolean,
+  pageIndex: Int,
+  state: LuminaUiState,
+  widgetHostManager: LauncherWidgetHostManager,
   onLaunchApp: (InstalledApp) -> Unit,
+  onWeatherClick: () -> Unit,
+  onCalendarClick: () -> Unit,
+  onClockClick: () -> Unit,
+  onBatteryClick: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onSkipNext: () -> Unit,
+  onSkipPrev: () -> Unit,
+  onOpenMusicPlayer: () -> Unit,
   onOpenFolder: (String) -> Unit,
   onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
+  onDismissAppContextMenu: () -> Unit,
+  onEnterEditMode: () -> Unit,
   onRemoveItem: (String) -> Unit,
   onMoveItem: (Int, Int) -> Unit,
   onPersistOrder: () -> Unit,
+  onRemoveAndroidWidget: (Int) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
 ) {
+  val gridState = rememberLazyGridState()
   ReorderableGrid(
     items = items,
     key = { it.id },
     columns = 4,
-    dragEnabled = isEditMode,
-    onMove = onMoveItem,
-    onDragEnd = onPersistOrder,
-    horizontalSpacing = 16.dp,
-    verticalSpacing = 12.dp,
-  ) { item, dragging ->
-    HomeGridSlot(
-      item = item,
-      index = items.indexOfFirst { it.id == item.id },
-      isEditMode = isEditMode,
-      dragging = dragging,
-      onLaunchApp = onLaunchApp,
-      onOpenFolder = onOpenFolder,
-      onOpenAppContextMenu = onOpenAppContextMenu,
-      onRemoveItem = { onRemoveItem(item.id) },
-      onRecordBounds = onRecordBounds,
-    )
-  }
-}
-
-@Composable
-private fun HomeGridSlot(
-  item: HomeGridItem,
-  index: Int,
-  isEditMode: Boolean,
-  dragging: Boolean,
-  onLaunchApp: (InstalledApp) -> Unit,
-  onOpenFolder: (String) -> Unit,
-  onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
-  onRemoveItem: () -> Unit,
-  onRecordBounds: (String, Rect) -> Unit,
-) {
-  val tilt = if (dragging) 0f else jiggleAngle(isEditMode = isEditMode, seed = index.coerceAtLeast(0))
-
-  Box(
-    modifier = Modifier.fillMaxWidth().graphicsLayer { rotationZ = tilt },
-    contentAlignment = Alignment.TopCenter,
-  ) {
-    when (item) {
-      is HomeGridItem.AppItem -> {
-        val key = "app_${item.app.id}"
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(5.dp),
-          modifier =
-            Modifier
-              .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
-              .testTag("home_app_${item.app.packageName}")
-              .pointerInput(isEditMode, item.id) {
-                detectTapGestures(
-                  onLongPress = {
-                    if (!isEditMode) onOpenAppContextMenu(item.app, item.id, key)
-                  },
-                  onTap = {
-                    if (!isEditMode) onLaunchApp(item.app)
-                  },
-                )
-              },
-        ) {
-          LuminaSquircleIcon(app = item.app, size = 62.dp)
-          Text(
-            text = item.app.title,
-            style =
-              MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.5.sp,
-                color = Color.White,
-                shadow = Shadow(color = Color.Black.copy(alpha = 0.50f), blurRadius = 6f),
-              ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+    dragEnabled = true,
+    userScrollEnabled = true,
+    spanOf = { it.spanCols },
+    state = gridState,
+    onItemLongPress = { item, _ ->
+      if (!state.isEditMode) {
+        when (item) {
+          is HomeGridItem.AppItem -> {
+            onOpenAppContextMenu(item.app, item.id, "app_${item.app.id}")
+          }
+          else -> {
+            onEnterEditMode()
+          }
         }
       }
+    },
+    onDragBegin = { onDismissAppContextMenu() },
+    onMove = onMoveItem,
+    onDragEnd = onPersistOrder,
+    horizontalSpacing = 14.dp,
+    verticalSpacing = 12.dp,
+    modifier =
+      Modifier
+        .fillMaxSize()
+        .padding(horizontal = 20.dp, vertical = 4.dp),
+  ) { item, dragging ->
+    val index = items.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+    val tilt = if (dragging) 0f else jiggleAngle(isEditMode = state.isEditMode, seed = index)
+    Box(
+      modifier = Modifier.fillMaxWidth().graphicsLayer { rotationZ = tilt },
+      contentAlignment = Alignment.TopCenter,
+    ) {
+      when (item) {
+        is HomeGridItem.BuiltInWidgetItem -> {
+          when (item.type) {
+            WidgetType.WEATHER -> {
+              WeatherWidgetCard(
+                state = state,
+                onClick = { if (!state.isEditMode) onWeatherClick() },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+            WidgetType.CALENDAR -> {
+              CalendarAgendaWidgetCard(
+                state = state,
+                onClick = { if (!state.isEditMode) onCalendarClick() },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+            WidgetType.CLOCK -> {
+              ClockWidgetCard(
+                state = state,
+                onClick = { if (!state.isEditMode) onClockClick() },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+            WidgetType.BATTERY -> {
+              BatteryWidgetCard(
+                state = state,
+                onClick = { if (!state.isEditMode) onBatteryClick() },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+            WidgetType.MUSIC -> {
+              MusicNowPlayingWidgetCard(
+                state = state,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext,
+                onSkipPrev = onSkipPrev,
+                onOpenPlayer = { if (!state.isEditMode) onOpenMusicPlayer() },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+          }
+          if (state.isEditMode) {
+            MinusRemoveBadge(
+              onClick = { onRemoveItem(item.id) },
+              modifier = Modifier.align(Alignment.TopStart).offset(x = 2.dp, y = (-4).dp),
+            )
+          }
+        }
 
-      is HomeGridItem.FolderItem -> {
-        FolderMiniIcon(
-          folder = item.folder,
-          isSelected = false,
-          onTap = { if (!isEditMode) onOpenFolder(item.folder.id) },
-        )
+        is HomeGridItem.AndroidWidgetItem -> {
+          AndroidWidgetHostCard(
+            widget = item.widget,
+            hostManager = widgetHostManager,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (state.isEditMode) {
+            MinusRemoveBadge(
+              onClick = { onRemoveAndroidWidget(item.widget.appWidgetId) },
+              modifier = Modifier.align(Alignment.TopStart).offset(x = 2.dp, y = (-4).dp),
+            )
+          }
+        }
+
+        is HomeGridItem.AppItem -> {
+          val key = "app_${item.app.id}"
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier =
+              Modifier
+                .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
+                .testTag("home_app_${item.app.packageName}")
+                .clickable(enabled = !state.isEditMode) { onLaunchApp(item.app) },
+          ) {
+            LuminaSquircleIcon(
+              app = item.app,
+              size = state.iconSize.iconDp.dp,
+              iconStyle = state.iconStyle,
+              iconTintColor = state.iconTint.color,
+              styledBitmap = state.styledIcons[item.app.id],
+            )
+            if (state.showHomeLabels) {
+              Text(
+                text = item.app.title,
+                style =
+                  MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    color = Color.White,
+                    shadow = Shadow(color = Color.Black.copy(alpha = 0.50f), blurRadius = 6f),
+                  ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          if (state.isEditMode) {
+            MinusRemoveBadge(
+              onClick = { onRemoveItem(item.id) },
+              modifier = Modifier.align(Alignment.TopStart).offset(x = 4.dp, y = (-4).dp),
+            )
+          }
+        }
+
+        is HomeGridItem.FolderItem -> {
+          FolderMiniIcon(
+            folder = item.folder,
+            state = state,
+            iconSize = state.iconSize.iconDp.dp,
+            isSelected = false,
+            onTap = { if (!state.isEditMode) onOpenFolder(item.folder.id) },
+          )
+          if (state.isEditMode) {
+            MinusRemoveBadge(
+              onClick = { onRemoveItem(item.id) },
+              modifier = Modifier.align(Alignment.TopStart).offset(x = 4.dp, y = (-4).dp),
+            )
+          }
+        }
       }
-    }
-
-    if (isEditMode) {
-      MinusRemoveBadge(
-        onClick = onRemoveItem,
-        modifier = Modifier.align(Alignment.TopStart).offset(x = 4.dp, y = (-4).dp),
-      )
     }
   }
 }
@@ -622,9 +519,12 @@ private fun HomeGridSlot(
 @Composable
 private fun FolderMiniIcon(
   folder: FolderData,
+  state: LuminaUiState,
+  iconSize: Dp,
   isSelected: Boolean,
   onTap: () -> Unit,
 ) {
+  val miniSize = iconSize * 0.34f
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -633,7 +533,7 @@ private fun FolderMiniIcon(
     LiquidGlassSurface(
       modifier =
         Modifier
-          .size(62.dp)
+          .size(iconSize)
           .then(
             if (isSelected) Modifier.border(2.dp, LuminaCyan, LuminaSquircleShape)
             else Modifier,
@@ -649,27 +549,45 @@ private fun FolderMiniIcon(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          folder.apps.take(2).forEach { app -> LuminaSquircleIcon(app = app, size = 21.dp) }
+          folder.apps.take(2).forEach { app ->
+            LuminaSquircleIcon(
+              app = app,
+              size = miniSize,
+              iconStyle = state.iconStyle,
+              iconTintColor = state.iconTint.color,
+              styledBitmap = state.styledIcons[app.id],
+            )
+          }
         }
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          folder.apps.drop(2).take(2).forEach { app -> LuminaSquircleIcon(app = app, size = 21.dp) }
+          folder.apps.drop(2).take(2).forEach { app ->
+            LuminaSquircleIcon(
+              app = app,
+              size = miniSize,
+              iconStyle = state.iconStyle,
+              iconTintColor = state.iconTint.color,
+              styledBitmap = state.styledIcons[app.id],
+            )
+          }
         }
       }
     }
-    Text(
-      text = folder.title,
-      style =
-        MaterialTheme.typography.labelSmall.copy(
-          fontSize = 11.5.sp,
-          color = Color.White,
-          shadow = Shadow(color = Color.Black.copy(alpha = 0.50f), blurRadius = 6f),
-        ),
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
+    if (state.showHomeLabels) {
+      Text(
+        text = folder.title,
+        style =
+          MaterialTheme.typography.labelSmall.copy(
+            fontSize = 11.5.sp,
+            color = Color.White,
+            shadow = Shadow(color = Color.Black.copy(alpha = 0.50f), blurRadius = 6f),
+          ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
   }
 }
 

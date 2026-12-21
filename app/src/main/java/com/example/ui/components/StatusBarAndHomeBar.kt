@@ -15,23 +15,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 /**
- * Transparent pull-down zone over the top-right 45% of the screen (in-launcher fallback for the
- * Control Center). The left side is deliberately left to Android's own notification shade.
+ * Full-width transparent pull-down zone along the top status bar (in-launcher fallback when
+ * [com.example.service.AosShadeService] is off): left, notch center, and right all open the same
+ * unified 2-screen Quick Settings + Notifications shade.
  */
 @Composable
 fun LuminaStatusBar(
   onShadeDragStart: () -> Unit,
-  onControlShadeDrag: (Float) -> Unit,
-  onControlShadeRelease: (Float) -> Unit,
+  onShadeDrag: (Float) -> Unit,
+  onShadeRelease: (Float) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val captureHeight = (statusTop + 18.dp).coerceAtLeast(48.dp)
+  val captureHeight = statusTop.coerceAtLeast(40.dp)
 
   Box(
     modifier =
       modifier
-        .fillMaxWidth(0.45f)
+        .fillMaxWidth()
         .defaultMinSize(minHeight = captureHeight)
         .height(captureHeight)
         .testTag("top_edge_gesture_zone")
@@ -45,10 +46,10 @@ fun LuminaStatusBar(
             onVerticalDrag = { change, dragAmount ->
               change.consume()
               accumulatedDrag = (accumulatedDrag + dragAmount).coerceAtLeast(0f)
-              onControlShadeDrag((accumulatedDrag / 240f).coerceIn(0f, 1f))
+              onShadeDrag((accumulatedDrag / 240f).coerceIn(0f, 1f))
             },
-            onDragEnd = { onControlShadeRelease((accumulatedDrag / 240f).coerceIn(0f, 1f)) },
-            onDragCancel = { onControlShadeRelease(0f) },
+            onDragEnd = { onShadeRelease((accumulatedDrag / 240f).coerceIn(0f, 1f)) },
+            onDragCancel = { onShadeRelease(0f) },
           )
         },
   )

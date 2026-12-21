@@ -119,6 +119,7 @@ fun AppSwitcherOverlay(
             items(state.recentApps, key = { it.app.id }) { card ->
               SwitcherAppGlassCard(
                 card = card,
+                state = state,
                 onSelect = { onSelectApp(card.app) },
                 onSwipeClose = { onDismissCard(card.app) },
               )
@@ -133,6 +134,7 @@ fun AppSwitcherOverlay(
 @Composable
 private fun SwitcherAppGlassCard(
   card: RecentAppCard,
+  state: LuminaUiState,
   onSelect: () -> Unit,
   onSwipeClose: () -> Unit,
 ) {
@@ -171,7 +173,13 @@ private fun SwitcherAppGlassCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        LuminaSquircleIcon(app = card.app, size = 30.dp)
+        LuminaSquircleIcon(
+          app = card.app,
+          size = 30.dp,
+          iconStyle = state.iconStyle,
+          iconTintColor = state.iconTint.color,
+          styledBitmap = state.styledIcons[card.app.id],
+        )
         Text(
           text = card.app.title,
           style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
@@ -201,7 +209,13 @@ private fun SwitcherAppGlassCard(
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         Spacer(modifier = Modifier.height(12.dp))
-        LuminaSquircleIcon(app = card.app, size = 82.dp)
+        LuminaSquircleIcon(
+          app = card.app,
+          size = 82.dp,
+          iconStyle = state.iconStyle,
+          iconTintColor = state.iconTint.color,
+          styledBitmap = state.styledIcons[card.app.id],
+        )
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
             text = card.app.title,
