@@ -4,17 +4,13 @@ import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
@@ -32,6 +28,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -41,29 +38,47 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.LocalLuminaTokens
+import com.example.ui.theme.LuminaMotion
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Unified corner curvature used across all icons, widgets, dock, folders, tiles, and sheets.
+ * Corner language: every surface (icons, widgets, dock, folders, tiles, sheets) uses the same
+ * absolute corner as an app icon. Small things (mini icons in folders) scale down proportionally
+ * so they never look more rounded than the icon they sit in.
  */
 const val LUMINA_CORNER_FRACTION = 0.22f
+
+/** Reference app-icon size the corner radius is derived from. */
+private const val APP_ICON_REFERENCE_DP = 62f
+private const val SQUIRCLE_SMOOTHING = 1.48f
+
+/** The smoothed corner (dp) of a 62dp app icon. Larger surfaces are capped to this. */
+val LUMINA_APP_CORNER_DP: Dp =
+  (APP_ICON_REFERENCE_DP * LUMINA_CORNER_FRACTION * SQUIRCLE_SMOOTHING).dp
+
 val LuminaSquircleShape: Shape = SquircleShape(LUMINA_CORNER_FRACTION)
 
 enum class WallpaperPreset(
@@ -117,6 +132,18 @@ data class LuminaBackdropInfo(
   val isMidnight: Boolean = false,
   val parallaxOffsetPx: Float = 0f,
   val rootSize: IntSize = IntSize.Zero,
+  /**
+   * Recording of everything that sits *behind* the glass that reads this info (in root
+   * coordinates). Glass samples this layer, so it shows what is really behind it. Null when no
+   * capture is available (for example in a system overlay window, where the compositor blur
+   * behind the window plays that role).
+   */
+  val layer: GraphicsLayer? = null,
+  /**
+   * 0..1 multiplier on every glass blur. Tied to gesture / transition progress so blur grows
+   * gradually when the user moves slowly. Read in the draw phase only.
+   */
+  val blurScale: () -> Float = { 1f },
 )
 
 val LocalLuminaBackdrop = compositionLocalOf { LuminaBackdropInfo() }
@@ -158,7 +185,10 @@ half4 main(float2 fragCoord) {
 }
 """
 
-class SquircleShape(private val cornerFraction: Float = LUMINA_CORNER_FRACTION) : Shape {
+class SquircleShape(
+  private val cornerFraction: Float = LUMINA_CORNER_FRACTION,
+  private val maxCorner: Dp = LUMINA_APP_CORNER_DP,
+) : Shape {
   override fun createOutline(
     size: Size,
     layoutDirection: LayoutDirection,
@@ -166,7 +196,8 @@ class SquircleShape(private val cornerFraction: Float = LUMINA_CORNER_FRACTION) 
   ): Outline {
     val minSide = min(size.width, size.height).coerceAtLeast(2f)
     val r = (minSide * cornerFraction).coerceAtLeast(1f)
-    val smooth = (r * 1.48f).coerceAtMost(minSide * 0.48f)
+    val maxPx = with(density) { maxCorner.toPx() }
+    val smooth = (r * SQUIRCLE_SMOOTHING).coerceAtMost(minSide * 0.48f).coerceAtMost(maxPx)
     val w = size.width.coerceAtLeast(2f)
     val h = size.height.coerceAtLeast(2f)
 
@@ -232,6 +263,17 @@ fun Modifier.opticalRenderBlur(
 fun Modifier.compatBlur(radius: Dp): Modifier =
   opticalRenderBlur(blurRadius = radius, refractionStrength = 0f)
 
+/**
+ * Records this node (including children) into [layer] and then draws the recording. Glass drawn
+ * *after* this node (siblings that come later in z-order) can sample [layer] to show what is
+ * behind them.
+ */
+fun Modifier.recordBackdrop(layer: GraphicsLayer): Modifier =
+  drawWithContent {
+    layer.record { this@drawWithContent.drawContent() }
+    drawLayer(layer)
+  }
+
 @Composable
 fun WallpaperArtCanvas(
   preset: WallpaperPreset,
@@ -239,6 +281,7 @@ fun WallpaperArtCanvas(
   isMidnight: Boolean,
   parallaxOffsetPx: Float = 0f,
   modifier: Modifier = Modifier,
+  parallaxProvider: () -> Float = { parallaxOffsetPx },
 ) {
   Box(modifier = modifier.fillMaxSize()) {
     val parallaxModifier =
@@ -247,7 +290,7 @@ fun WallpaperArtCanvas(
         .graphicsLayer {
           scaleX = 1.08f
           scaleY = 1.08f
-          translationX = -(parallaxOffsetPx * 0.04f)
+          translationX = -(parallaxProvider() * 0.04f)
         }
 
     if (preset == WallpaperPreset.CUSTOM_PHOTO && customBitmap != null) {
@@ -307,16 +350,38 @@ fun MeshWallpaperLayer(
   backdrop: LuminaBackdropInfo,
   blurRadius: Dp = 0.dp,
   modifier: Modifier = Modifier,
+  parallaxProvider: () -> Float = { backdrop.parallaxOffsetPx },
 ) {
   WallpaperArtCanvas(
     preset = backdrop.preset,
     customBitmap = backdrop.customWallpaperBitmap,
     isMidnight = backdrop.isMidnight,
-    parallaxOffsetPx = backdrop.parallaxOffsetPx,
+    parallaxProvider = parallaxProvider,
     modifier = modifier.fillMaxSize().compatBlur(blurRadius),
   )
 }
 
+/** Per-surface cache so we only rebuild RenderEffects when their inputs actually change. */
+private class GlassCache {
+  var outerBlur = -1f
+  var innerBlur = -1f
+  var width = -1
+  var height = -1
+  var corner = -1f
+  var refraction = -1f
+}
+
+/**
+ * Liquid glass.
+ *
+ *  - Shows what is really behind it: samples [LuminaBackdropInfo.layer] (a live recording of the
+ *    scene underneath) instead of re-drawing a wallpaper copy.
+ *  - Variable blur: heavy at the rim, light in the middle, so the centre stays legible and
+ *    "clear" while the outside melts away.
+ *  - No default tint. [tintColor] is only for explicit state colour (e.g. an active toggle).
+ *  - Sunlight: a warm specular glint and rim light from the top-left plus a faint bounce
+ *    from the bottom-right.
+ */
 fun Modifier.liquidGlass(
   shape: Shape = LuminaSquircleShape,
   blurRadius: Dp = 28.dp,
@@ -325,49 +390,46 @@ fun Modifier.liquidGlass(
   borderWidth: Dp = 1.25.dp,
   refractionStrength: Float = 14f,
   interactivePress: Boolean = true,
+  showBackdrop: Boolean = true,
 ): Modifier = composed {
   val tokens = LocalLuminaTokens.current
   val density = LocalDensity.current
+  val backdrop = LocalLuminaBackdrop.current
 
   var isPressed by remember { mutableStateOf(false) }
   var touchOrigin by remember { mutableStateOf(Offset.Zero) }
+  var originInRoot by remember { mutableStateOf(Offset.Zero) }
 
   val pressScale by animateFloatAsState(
-    targetValue = if (isPressed && interactivePress) 0.96f else 1f,
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
+    targetValue = if (isPressed && interactivePress) 0.955f else 1f,
+    animationSpec = LuminaMotion.snappyFloat(),
     label = "liquidGlassPressScale",
   )
-
   val bloomAlpha by animateFloatAsState(
-    targetValue = if (isPressed && interactivePress) 0.28f else 0f,
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
+    targetValue = if (isPressed && interactivePress) 0.30f else 0f,
+    animationSpec = LuminaMotion.fluidFloat(),
     label = "liquidGlassBloom",
   )
 
-  val causticShadowColor =
-    tintColor?.copy(alpha = 0.22f) ?: Color.Black.copy(alpha = 0.18f)
+  val heavyLayer = rememberGraphicsLayer()
+  val lightLayer = rememberGraphicsLayer()
+  val cache = remember { GlassCache() }
+  val lensShader = remember {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) RuntimeShader(LIQUID_GLASS_LENS_AGSL) else null
+  }
 
+  val causticShadowColor = tintColor?.copy(alpha = 0.22f) ?: Color.Black.copy(alpha = 0.16f)
   val outerBorderBrush =
     Brush.linearGradient(
       0.0f to tokens.rimTopLeft,
       0.5f to tokens.rimCenter,
       1.0f to tokens.rimBottomRight,
     )
-
-  val luminanceBrush =
-    Brush.verticalGradient(
-      0.0f to tokens.luminanceTop,
-      0.30f to tokens.luminanceMid,
-      1.0f to tokens.luminanceBottom,
-    )
+  val baseBlurPx = with(density) { blurRadius.toPx().coerceAtLeast(1f) }
+  val appCornerPx = with(density) { LUMINA_APP_CORNER_DP.toPx() }
 
   this
+    .onGloballyPositioned { originInRoot = it.positionInRoot() }
     .graphicsLayer {
       scaleX = pressScale
       scaleY = pressScale
@@ -376,7 +438,7 @@ fun Modifier.liquidGlass(
       elevation = elevationShadow,
       shape = shape,
       ambientColor = causticShadowColor,
-      spotColor = Color.Black.copy(alpha = 0.18f),
+      spotColor = Color.Black.copy(alpha = 0.16f),
     )
     .clip(shape)
     .pointerInput(interactivePress) {
@@ -397,16 +459,130 @@ fun Modifier.liquidGlass(
       }
     }
     .drawWithContent {
-      drawRect(color = tokens.adaptiveTint)
+      val w = size.width
+      val h = size.height
+      val source = backdrop.layer
+
+      // ---- 1. What is behind the glass (variable blur) ----
+      if (
+        showBackdrop &&
+          source != null &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+          w > 2f &&
+          h > 2f
+      ) {
+        val blurK = backdrop.blurScale().coerceIn(0f, 1f)
+        val outerPx = (baseBlurPx * blurK).coerceAtLeast(0.01f)
+        val innerPx = (baseBlurPx * 0.22f * blurK).coerceAtLeast(0.01f)
+        val isz = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1))
+        val corner = min(min(w, h) * 0.24f, appCornerPx)
+
+        // Heavy layer: whole surface, strongest blur + edge refraction (the outside ring).
+        heavyLayer.record(size = isz) {
+          translate(-originInRoot.x, -originInRoot.y) { drawLayer(source) }
+        }
+        // Light layer: same pixels, barely blurred, masked to the interior with a soft feather.
+        lightLayer.compositingStrategy = CompositingStrategy.Offscreen
+        lightLayer.record(size = isz) {
+          translate(-originInRoot.x, -originInRoot.y) { drawLayer(source) }
+          val m = max(w, 1f)
+          scale(scaleX = 1f, scaleY = h / m, pivot = Offset(w / 2f, h / 2f)) {
+            drawRect(
+              brush =
+                Brush.radialGradient(
+                  0.00f to Color.Black,
+                  0.42f to Color.Black,
+                  0.98f to Color.Transparent,
+                  center = Offset(w / 2f, h / 2f),
+                  radius = m / 2f,
+                ),
+              topLeft = Offset(0f, h / 2f - m / 2f),
+              size = Size(m, m),
+              blendMode = BlendMode.DstIn,
+            )
+          }
+        }
+
+        val changed =
+          cache.outerBlur != outerPx || cache.innerBlur != innerPx ||
+            cache.width != isz.width || cache.height != isz.height ||
+            cache.corner != corner || cache.refraction != refractionStrength
+        if (changed) {
+          cache.outerBlur = outerPx
+          cache.innerBlur = innerPx
+          cache.width = isz.width
+          cache.height = isz.height
+          cache.corner = corner
+          cache.refraction = refractionStrength
+
+          val outerBlur = AndroidRenderEffect.createBlurEffect(outerPx, outerPx, Shader.TileMode.CLAMP)
+          heavyLayer.renderEffect =
+            if (lensShader != null && refractionStrength > 0f) {
+              lensShader.setFloatUniform("size", isz.width.toFloat(), isz.height.toFloat())
+              lensShader.setFloatUniform("cornerRadius", corner)
+              lensShader.setFloatUniform("refractionStrength", refractionStrength * blurK.coerceAtLeast(0.35f))
+              AndroidRenderEffect
+                .createChainEffect(
+                  AndroidRenderEffect.createRuntimeShaderEffect(lensShader, "composable"),
+                  outerBlur,
+                ).asComposeRenderEffect()
+            } else {
+              outerBlur.asComposeRenderEffect()
+            }
+          lightLayer.renderEffect =
+            AndroidRenderEffect
+              .createBlurEffect(innerPx, innerPx, Shader.TileMode.CLAMP)
+              .asComposeRenderEffect()
+        }
+
+        drawLayer(heavyLayer)
+        drawLayer(lightLayer)
+      }
+
+      // ---- 2. Explicit state colour only (no default tint) ----
       if (tintColor != null) {
         drawRect(color = tintColor.copy(alpha = if (tokens.isMidnight) 0.20f else 0.16f))
       }
-      drawRect(brush = luminanceBrush)
+
+      // ---- 3. Sunlight sheen across the surface ----
+      drawRect(
+        brush =
+          Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = 0.20f),
+            0.30f to Color.White.copy(alpha = 0.05f),
+            1.00f to Color.Transparent,
+            start = Offset.Zero,
+            end = Offset(w * 0.85f, h * 0.95f),
+          ),
+      )
+      // Specular glint where the sun catches the top-left shoulder.
+      val glintR = (min(w, h) * 0.62f).coerceAtLeast(16f)
+      drawCircle(
+        brush =
+          Brush.radialGradient(
+            colors = listOf(Color.White.copy(alpha = 0.34f), Color.Transparent),
+            center = Offset(w * 0.16f, h * 0.10f),
+            radius = glintR,
+          ),
+        radius = glintR,
+        center = Offset(w * 0.16f, h * 0.10f),
+      )
+      // Soft light bouncing back up at the bottom-right.
+      drawCircle(
+        brush =
+          Brush.radialGradient(
+            colors = listOf(Color.White.copy(alpha = 0.12f), Color.Transparent),
+            center = Offset(w * 0.92f, h * 0.98f),
+            radius = glintR * 0.9f,
+          ),
+        radius = glintR * 0.9f,
+        center = Offset(w * 0.92f, h * 0.98f),
+      )
 
       drawContent()
 
       if (bloomAlpha > 0.005f) {
-        val bloomRadius = (min(size.width, size.height) * 0.95f).coerceAtLeast(48f)
+        val bloomRadius = (min(w, h) * 0.95f).coerceAtLeast(48f)
         drawCircle(
           brush =
             Brush.radialGradient(
@@ -419,8 +595,9 @@ fun Modifier.liquidGlass(
         )
       }
 
+      // ---- 4. Rim light ----
       val outerStrokePx = borderWidth.toPx()
-      val innerStrokePx = with(density) { 1.dp.toPx() }
+      val innerStrokePx = 1.dp.toPx()
 
       val outline = shape.createOutline(size, layoutDirection, density)
       drawOutline(
@@ -431,11 +608,11 @@ fun Modifier.liquidGlass(
 
       val inset = outerStrokePx + innerStrokePx * 0.5f
       val innerSize = Size(
-        width = (size.width - inset * 2f).coerceAtLeast(1f),
-        height = (size.height - inset * 2f).coerceAtLeast(1f),
+        width = (w - inset * 2f).coerceAtLeast(1f),
+        height = (h - inset * 2f).coerceAtLeast(1f),
       )
+      val innerRect = Rect(inset, inset, w - inset, h - inset)
       val innerOutline = shape.createOutline(innerSize, layoutDirection, density)
-      val innerRect = Rect(inset, inset, size.width - inset, size.height - inset)
       when (innerOutline) {
         is Outline.Rounded -> {
           drawRoundRect(
@@ -447,7 +624,8 @@ fun Modifier.liquidGlass(
           )
         }
         else -> {
-          val corner = (min(innerSize.width, innerSize.height) * LUMINA_CORNER_FRACTION).coerceAtLeast(2f)
+          val corner = min(min(innerSize.width, innerSize.height) * LUMINA_CORNER_FRACTION, appCornerPx)
+            .coerceAtLeast(2f)
           drawRoundRect(
             color = tokens.innerBevelGlow,
             topLeft = innerRect.topLeft,
@@ -472,74 +650,22 @@ fun LiquidGlassSurface(
   refractionStrength: Float = 14f,
   interactivePress: Boolean = true,
   contentAlignment: Alignment = Alignment.Center,
+  showBackdrop: Boolean = true,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val backdrop = LocalLuminaBackdrop.current
-  val density = LocalDensity.current
-  var boundsInRoot by remember { mutableStateOf(Rect.Zero) }
-  var surfaceSizePx by remember { mutableStateOf(Size.Zero) }
-
-  val cornerRadiusPx = remember(surfaceSizePx, shape) {
-    val minSide = min(surfaceSizePx.width, surfaceSizePx.height)
-    (minSide * 0.24f).coerceAtLeast(24f)
-  }
-
   Box(
     modifier =
-      modifier
-        .onGloballyPositioned { coords ->
-          val b = coords.boundsInRoot()
-          if (b.left.isFinite() && b.top.isFinite() && b.right.isFinite() && b.bottom.isFinite()) {
-            boundsInRoot = b
-          }
-          surfaceSizePx = Size(coords.size.width.toFloat(), coords.size.height.toFloat())
-        }
-        .liquidGlass(
-          shape = shape,
-          blurRadius = blurRadius,
-          tintColor = tintColor?.copy(alpha = (tintColor.alpha * glassAlphaScale).coerceIn(0f, 1f)),
-          elevationShadow = elevationShadow,
-          borderWidth = borderWidth,
-          refractionStrength = refractionStrength,
-          interactivePress = interactivePress,
-        ),
+      modifier.liquidGlass(
+        shape = shape,
+        blurRadius = blurRadius,
+        tintColor = tintColor?.copy(alpha = (tintColor.alpha * glassAlphaScale).coerceIn(0f, 1f)),
+        elevationShadow = elevationShadow,
+        borderWidth = borderWidth,
+        refractionStrength = refractionStrength,
+        interactivePress = interactivePress,
+        showBackdrop = showBackdrop,
+      ),
     contentAlignment = contentAlignment,
-  ) {
-    if (backdrop.rootSize.width > 0 && backdrop.rootSize.height > 0 && !boundsInRoot.isEmpty) {
-      val rootWidthDp = with(density) { backdrop.rootSize.width.toDp() }
-      val rootHeightDp = with(density) { backdrop.rootSize.height.toDp() }
-      Box(
-        modifier =
-          Modifier
-            .matchParentSize()
-            .opticalRenderBlur(
-              blurRadius = blurRadius,
-              sizePx = surfaceSizePx,
-              cornerRadiusPx = cornerRadiusPx,
-              refractionStrength = refractionStrength,
-            ),
-      ) {
-        Box(
-          modifier =
-            Modifier
-              .requiredSize(rootWidthDp, rootHeightDp)
-              .offset {
-                IntOffset(
-                  x = if (boundsInRoot.left.isFinite()) -boundsInRoot.left.roundToInt() else 0,
-                  y = if (boundsInRoot.top.isFinite()) -boundsInRoot.top.roundToInt() else 0,
-                )
-              },
-        ) {
-          WallpaperArtCanvas(
-            preset = backdrop.preset,
-            customBitmap = backdrop.customWallpaperBitmap,
-            isMidnight = backdrop.isMidnight,
-            parallaxOffsetPx = backdrop.parallaxOffsetPx,
-          )
-        }
-      }
-    }
-
-    content()
-  }
+    content = content,
+  )
 }

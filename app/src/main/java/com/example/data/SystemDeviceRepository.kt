@@ -3,6 +3,8 @@ package com.example.data
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityOptions
+import android.app.WallpaperManager
 import android.app.role.RoleManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -15,6 +17,11 @@ import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.hardware.camera2.CameraCharacteristics
@@ -35,9 +42,14 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.View
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.geometry.Rect as ComposeRect
+import com.example.ui.glass.WallpaperPreset
 import androidx.core.content.ContextCompat
 import com.example.model.AppCategory
 import com.example.model.InstalledApp
@@ -63,6 +75,8 @@ object SystemDeviceRepository {
   private const val KEY_MIDNIGHT_MODE = "midnight_mode"
   private const val KEY_EDGE_OVERLAY = "edge_overlay_enabled"
   private const val CUSTOM_WALLPAPER_FILE = "custom_wallpaper.jpg"
+  private const val KEY_DEVICE_WALLPAPER_SYNCED = "device_wallpaper_synced"
+  private const val KEY_ORDER_PREFIX = "order_"
 
   private val essentialKeywords =
     listOf(
@@ -105,6 +119,114 @@ object SystemDeviceRepository {
       edgeOverlayEnabled?.let { putBoolean(KEY_EDGE_OVERLAY, it) }
       apply()
     }
+  }
+
+  // ---- Persisted ordering (home pages, widgets, App Library categories) ----
+
+  fun saveOrder(context: Context, name: String, ids: List<String>) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_ORDER_PREFIX + name, ids.joinToString("\u001F"))
+      .apply()
+  }
+
+  fun readOrder(context: Context, name: String): List<String> =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_ORDER_PREFIX + name, null)
+      ?.split("\u001F")
+      ?.filter { it.isNotEmpty() }
+      .orEmpty()
+
+  // ---- Device wallpaper ----
+
+  fun isDeviceWallpaperSynced(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_DEVICE_WALLPAPER_SYNCED, false)
+
+  fun markDeviceWallpaperSynced(context: Context) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit().putBoolean(KEY_DEVICE_WALLPAPER_SYNCED, true).apply()
+  }
+
+  /**
+   * Pushes the chosen aOS wallpaper to the device (home + lock screen) so it is a real system
+   * wallpaper and not just something painted inside the launcher.
+   */
+  suspend fun applyWallpaperToDevice(
+    context: Context,
+    preset: WallpaperPreset,
+    custom: ImageBitmap?,
+  ): Boolean =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val wm = WallpaperManager.getInstance(context)
+        if (!wm.isWallpaperSupported) return@runCatching false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !wm.isSetWallpaperAllowed) {
+          return@runCatching false
+        }
+        val dm = context.resources.displayMetrics
+        val longSide = max(dm.widthPixels, dm.heightPixels).toFloat()
+        val cap = if (longSide > 2400f) 2400f / longSide else 1f
+        val w = (dm.widthPixels * cap).roundToInt().coerceAtLeast(2)
+        val h = (dm.heightPixels * cap).roundToInt().coerceAtLeast(2)
+        val bmp = renderWallpaperBitmap(context, preset, custom, w, h)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
+        } else {
+          @Suppress("DEPRECATION")
+          wm.setBitmap(bmp)
+        }
+        true
+      }.getOrDefault(false)
+    }
+
+  /** Renders a preset (or the picked photo) to exactly [w] x [h], centre-cropped. */
+  private fun renderWallpaperBitmap(
+    context: Context,
+    preset: WallpaperPreset,
+    custom: ImageBitmap?,
+    w: Int,
+    h: Int,
+  ): Bitmap {
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+
+    fun drawCentreCropped(src: Bitmap) {
+      val scale = max(w.toFloat() / src.width, h.toFloat() / src.height)
+      val sw = (w / scale).roundToInt().coerceAtMost(src.width)
+      val sh = (h / scale).roundToInt().coerceAtMost(src.height)
+      val sx = ((src.width - sw) / 2).coerceAtLeast(0)
+      val sy = ((src.height - sh) / 2).coerceAtLeast(0)
+      canvas.drawBitmap(
+        src,
+        android.graphics.Rect(sx, sy, sx + sw, sy + sh),
+        android.graphics.Rect(0, 0, w, h),
+        Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
+      )
+    }
+
+    when {
+      preset == WallpaperPreset.CUSTOM_PHOTO && custom != null ->
+        drawCentreCropped(custom.asAndroidBitmap())
+      preset == WallpaperPreset.SPATIAL_GLASS -> {
+        val src =
+          BitmapFactory.decodeResource(context.resources, com.example.R.drawable.aos_wallpaper)
+        if (src != null) drawCentreCropped(src)
+      }
+      else -> {
+        val colors = preset.gradientColors.map { it.toArgb() }.toIntArray()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), colors, null, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        val c0 = preset.gradientColors.first().copy(alpha = 0.72f).toArgb()
+        val c1 = preset.gradientColors[1].copy(alpha = 0.68f).toArgb()
+        paint.shader = RadialGradient(w * 0.22f, h * 0.25f, w * 0.85f, c0, AndroidColor.TRANSPARENT, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        paint.shader = RadialGradient(w * 0.82f, h * 0.74f, w * 0.90f, c1, AndroidColor.TRANSPARENT, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+      }
+    }
+    return out
   }
 
   fun readSavedWallpaperPreset(context: Context): String? =
@@ -564,7 +686,30 @@ object SystemDeviceRepository {
 
   // ---- App Launching & Location Weather ----
 
-  fun launchApp(context: Context, app: InstalledApp): Boolean {
+  /**
+   * Starts [app]. If [sourceView] and [sourceBounds] (in the view's own coordinates) are given the
+   * app window scales up out of the tapped icon instead of using the stock transition.
+   */
+  fun launchApp(
+    context: Context,
+    app: InstalledApp,
+    sourceView: View? = null,
+    sourceBounds: ComposeRect? = null,
+  ): Boolean {
+    val options: Bundle? =
+      if (sourceView != null && sourceBounds != null && !sourceBounds.isEmpty) {
+        runCatching {
+          ActivityOptions.makeScaleUpAnimation(
+            sourceView,
+            sourceBounds.left.roundToInt(),
+            sourceBounds.top.roundToInt(),
+            sourceBounds.width.roundToInt().coerceAtLeast(1),
+            sourceBounds.height.roundToInt().coerceAtLeast(1),
+          ).toBundle()
+        }.getOrNull()
+      } else {
+        null
+      }
     return runCatching {
       val componentIntent =
         Intent(Intent.ACTION_MAIN).apply {
@@ -573,13 +718,13 @@ object SystemDeviceRepository {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
       if (componentIntent.resolveActivity(context.packageManager) != null) {
-        context.startActivity(componentIntent)
+        context.startActivity(componentIntent, options)
         return true
       }
       val fallback = context.packageManager.getLaunchIntentForPackage(app.packageName)
       if (fallback != null) {
         fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(fallback)
+        context.startActivity(fallback, options)
         return true
       }
       false

@@ -1,5 +1,6 @@
 package com.example.ui.overlays
 
+import com.example.ui.theme.LuminaMotion
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -63,7 +64,7 @@ fun AppSwitcherOverlay(
 ) {
   AnimatedVisibility(
     visible = state.isAppSwitcherOpen,
-    enter = fadeIn(spring(stiffness = 380f, dampingRatio = 0.8f)) + scaleIn(initialScale = 0.92f),
+    enter = fadeIn(LuminaMotion.fluidFloat()) + scaleIn(initialScale = 0.92f, animationSpec = LuminaMotion.fluidFloat()),
     exit = fadeOut() + scaleOut(targetScale = 0.92f),
   ) {
     Box(

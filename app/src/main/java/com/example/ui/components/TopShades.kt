@@ -63,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -75,7 +76,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.NotificationItem
+import com.example.ui.glass.LocalLuminaBackdrop
+import com.example.ui.theme.LuminaMotion
+import androidx.compose.animation.core.animateFloatAsState as animateFloat
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.Dp
 import com.example.model.formatShortCountdown
 import com.example.state.LuminaUiState
 import com.example.ui.glass.LiquidGlassSurface
@@ -110,20 +117,40 @@ fun QuickControlShadeOverlay(
   onToggleTheme: () -> Unit,
   onToggleEdgeOverlay: () -> Unit,
   onRequestDefaultHome: () -> Unit,
+  onRequestMediaAccess: () -> Unit = {},
+  /** Insets to use when this is drawn in a window that does not report system-bar insets. */
+  topInsetOverride: Dp? = null,
+  bottomInsetOverride: Dp? = null,
   modifier: Modifier = Modifier,
 ) {
-  val progress = state.controlShadeProgress
-  if (progress <= 0.01f) return
+  // While the finger is dragging the shade follows it 1:1; on release it glides with a spring.
+  val animated = animateFloat(
+    targetValue = state.controlShadeProgress,
+    animationSpec = LuminaMotion.glideFloat(),
+    label = "shadeProgress",
+  )
+  val dragRef = rememberUpdatedState(state.shadeDragging to state.controlShadeProgress)
+  val progressFn: () -> Float = remember {
+    { if (dragRef.value.first) dragRef.value.second else animated.value }
+  }
+  val visible by remember { derivedStateOf { progressFn() > 0.01f } }
+  if (!visible) return
 
   val tokens = LocalLuminaTokens.current
-  val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+  val statusTop = topInsetOverride ?: WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+  val navBottom = bottomInsetOverride ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+  val baseBackdrop = LocalLuminaBackdrop.current
+  val glassBackdrop = remember(baseBackdrop) { baseBackdrop.copy(blurScale = progressFn) }
+
+  CompositionLocalProvider(LocalLuminaBackdrop provides glassBackdrop) {
 
   Box(
     modifier =
       modifier
         .fillMaxSize()
-        .background(Color.Black.copy(alpha = (if (tokens.isMidnight) 0.44f else 0.22f) * progress))
+        .drawBehind {
+          drawRect(Color.Black.copy(alpha = (if (tokens.isMidnight) 0.38f else 0.18f) * progressFn().coerceIn(0f, 1f)))
+        }
         .pointerInput(Unit) {
           var dragUp = 0f
           detectVerticalDragGestures(
@@ -154,10 +181,11 @@ fun QuickControlShadeOverlay(
         Modifier
           .fillMaxWidth()
           .graphicsLayer {
-            alpha = progress.coerceIn(0f, 1f)
-            translationY = (1f - progress) * -110f
-            scaleX = 0.94f + 0.06f * progress
-            scaleY = 0.94f + 0.06f * progress
+            val p = progressFn().coerceIn(0f, 1f)
+            alpha = p
+            translationY = (1f - p) * -110f
+            scaleX = 0.94f + 0.06f * p
+            scaleY = 0.94f + 0.06f * p
           }
           .clickable(
             interactionSource = remember { MutableInteractionSource() },
@@ -253,26 +281,52 @@ fun QuickControlShadeOverlay(
                   modifier = Modifier.size(20.dp),
                 )
               }
-              Column(modifier = Modifier.weight(1f)) {
+              val np = state.nowPlaying
+              val title =
+                when {
+                  np != null -> np.title
+                  state.isMusicPlaying -> "Audio is playing"
+                  else -> "Nothing is playing right now"
+                }
+              val subtitle =
+                when {
+                  np != null -> np.artist
+                  state.isMusicPlaying && !state.mediaAccessGranted -> "Allow media access to see what"
+                  !state.mediaAccessGranted -> "Tap to allow media access"
+                  else -> ""
+                }
+              Column(
+                modifier =
+                  Modifier
+                    .weight(1f)
+                    .clickable(
+                      enabled = !state.mediaAccessGranted && np == null,
+                      interactionSource = remember { MutableInteractionSource() },
+                      indication = null,
+                      onClick = onRequestMediaAccess,
+                    ),
+              ) {
                 Text(
-                  text = if (state.isMusicPlaying) "Playing Audio" else "Media Controls",
+                  text = title,
                   style = MaterialTheme.typography.titleMedium.copy(
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                   ),
-                  maxLines = 1,
+                  maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                  text = if (state.isMusicPlaying) "Active Output" else "Tap Play to Resume",
-                  style = MaterialTheme.typography.bodyMedium.copy(
-                    color = Color.White.copy(alpha = 0.68f),
-                    fontSize = 12.sp,
-                  ),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+                if (subtitle.isNotEmpty()) {
+                  Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                      color = Color.White.copy(alpha = 0.68f),
+                      fontSize = 12.sp,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
               }
             }
 
@@ -286,8 +340,8 @@ fun QuickControlShadeOverlay(
               }
               IconButton(onClick = onTogglePlayPause) {
                 Icon(
-                  imageVector = if (state.isMusicPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                  contentDescription = if (state.isMusicPlaying) "Pause" else "Play",
+                  imageVector = if (state.nowPlaying?.isPlaying ?: state.isMusicPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                  contentDescription = if (state.nowPlaying?.isPlaying ?: state.isMusicPlaying) "Pause" else "Play",
                   tint = Color.White,
                 )
               }
@@ -492,12 +546,12 @@ fun QuickControlShadeOverlay(
             }
             Column {
               Text(
-                text = "Edge Shade",
+                text = "Control Center",
                 style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
                 maxLines = 1,
               )
               Text(
-                text = if (state.edgeOverlayEnabled) "Active" else "Off",
+                text = if (state.edgeOverlayEnabled) "Over all apps" else "Tap to enable",
                 style = MaterialTheme.typography.labelMedium.copy(color = Color.White.copy(alpha = 0.72f)),
               )
             }
@@ -546,6 +600,7 @@ fun QuickControlShadeOverlay(
       }
     }
   }
+  }
 }
 
 @Composable
@@ -588,7 +643,7 @@ private fun VerticalGlassSlider(
   val normalized = ((value - minValue) / (1f - minValue)).coerceIn(0f, 1f)
   val animatedFraction by animateFloatAsState(
     targetValue = normalized,
-    animationSpec = spring(stiffness = 460f, dampingRatio = 0.84f),
+    animationSpec = LuminaMotion.snappyFloat(),
     label = "sliderFill",
   )
 
@@ -675,262 +730,6 @@ private fun QuickControlTile(
           fontWeight = FontWeight.Medium,
         ),
       )
-    }
-  }
-}
-
-@Composable
-fun NotificationLockCoverOverlay(
-  state: LuminaUiState,
-  onDismiss: () -> Unit,
-  onDismissNotification: (String) -> Unit,
-  onClearAll: () -> Unit,
-  onOpenNotification: (NotificationItem) -> Unit,
-  onToggleFlashlight: () -> Unit,
-  onLaunchCamera: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val progress = state.notificationShadeProgress
-  if (progress <= 0.01f) return
-
-  val tokens = LocalLuminaTokens.current
-  val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-  Box(
-    modifier =
-      modifier
-        .fillMaxSize()
-        .background(Color.Black.copy(alpha = (if (tokens.isMidnight) 0.42f else 0.18f) * progress))
-        .pointerInput(Unit) {
-          var dragUp = 0f
-          detectVerticalDragGestures(
-            onDragStart = { dragUp = 0f },
-            onVerticalDrag = { change, dragAmount ->
-              change.consume()
-              dragUp += dragAmount
-            },
-            onDragEnd = {
-              if (dragUp < -60f) onDismiss()
-            },
-          )
-        }
-        .clickable(
-          interactionSource = remember { MutableInteractionSource() },
-          indication = null,
-          onClick = onDismiss,
-        ),
-  ) {
-    Column(
-      modifier =
-        Modifier
-          .fillMaxSize()
-          .graphicsLayer {
-            alpha = progress.coerceIn(0f, 1f)
-            translationY = (1f - progress) * -140f
-          }
-          .padding(
-            top = statusTop + 28.dp,
-            start = 20.dp,
-            end = 20.dp,
-            bottom = navBottom + 24.dp,
-          ),
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-      Text(
-        text = "${state.currentDateLabel.lowercase().replaceFirstChar { it.uppercase() }} ${state.currentDayNumber}",
-        style = MaterialTheme.typography.titleMedium.copy(
-          color = Color.White.copy(alpha = 0.88f),
-          fontWeight = FontWeight.Medium,
-        ),
-      )
-      Text(
-        text = state.currentTimeText,
-        style = MaterialTheme.typography.displayLarge.tabular().copy(
-          fontSize = 72.sp,
-          lineHeight = 76.sp,
-          color = Color.White.copy(alpha = 0.86f),
-          fontWeight = FontWeight.SemiBold,
-        ),
-      )
-
-      Spacer(modifier = Modifier.height(18.dp))
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = "Notification Center",
-          style = MaterialTheme.typography.titleMedium.copy(
-            color = Color.White,
-            fontWeight = FontWeight.SemiBold,
-          ),
-        )
-        if (state.notifications.isNotEmpty()) {
-          LiquidGlassSurface(
-            modifier =
-              Modifier
-                .clickable(onClick = onClearAll)
-                .padding(horizontal = 2.dp),
-            shape = RoundedCornerShape(50),
-            blurRadius = 18.dp,
-          ) {
-            Text(
-              text = "Clear All",
-              style = MaterialTheme.typography.labelMedium.copy(color = Color.White),
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-            )
-          }
-        }
-      }
-
-      Spacer(modifier = Modifier.height(12.dp))
-
-      LazyColumn(
-        modifier = Modifier.weight(1f).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (state.notifications.isEmpty()) {
-          item {
-            LiquidGlassSurface(
-              modifier = Modifier.fillMaxWidth(),
-              shape = LuminaSquircleShape,
-              blurRadius = 22.dp,
-            ) {
-              Text(
-                text = "No new notifications",
-                style = MaterialTheme.typography.bodyLarge.copy(color = Color.White.copy(alpha = 0.78f)),
-                modifier = Modifier.padding(vertical = 26.dp, horizontal = 20.dp),
-              )
-            }
-          }
-        } else {
-          items(state.notifications, key = { it.id }) { item ->
-            SwipeableNotificationCard(
-              item = item,
-              onSwipeDismiss = { onDismissNotification(item.id) },
-              onClick = { onOpenNotification(item) },
-            )
-          }
-        }
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        LiquidGlassSurface(
-          modifier =
-            Modifier
-              .size(52.dp)
-              .clickable(onClick = onToggleFlashlight),
-          shape = CircleShape,
-          blurRadius = 20.dp,
-          tintColor = if (state.flashlightOn) LuminaOrange else null,
-        ) {
-          Icon(Icons.Rounded.FlashlightOn, contentDescription = "Torch", tint = Color.White)
-        }
-
-        LiquidGlassSurface(
-          modifier =
-            Modifier
-              .size(52.dp)
-              .clickable(onClick = onLaunchCamera),
-          shape = CircleShape,
-          blurRadius = 20.dp,
-        ) {
-          Icon(Icons.Rounded.CameraAlt, contentDescription = "Camera", tint = Color.White)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun SwipeableNotificationCard(
-  item: NotificationItem,
-  onSwipeDismiss: () -> Unit,
-  onClick: () -> Unit,
-) {
-  var offsetX by remember { mutableFloatStateOf(0f) }
-
-  LiquidGlassSurface(
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .offset { IntOffset(offsetX.roundToInt(), 0) }
-        .alpha((1f - (kotlin.math.abs(offsetX) / 420f)).coerceIn(0.2f, 1f))
-        .pointerInput(item.id) {
-          detectHorizontalDragGestures(
-            onHorizontalDrag = { change, dragAmount ->
-              change.consume()
-              offsetX += dragAmount
-            },
-            onDragEnd = {
-              if (kotlin.math.abs(offsetX) > 180f) {
-                onSwipeDismiss()
-              } else {
-                offsetX = 0f
-              }
-            },
-          )
-        }
-        .clickable(onClick = onClick),
-    shape = LuminaSquircleShape,
-    blurRadius = 24.dp,
-    contentAlignment = Alignment.CenterStart,
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      LiquidGlassSurface(
-        modifier = Modifier.size(40.dp),
-        shape = LuminaSquircleShape,
-        blurRadius = 18.dp,
-        tintColor = LuminaBlue,
-        interactivePress = false,
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Notifications,
-          contentDescription = item.title,
-          tint = Color.White,
-          modifier = Modifier.size(20.dp),
-        )
-      }
-      Column(modifier = Modifier.weight(1f)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Text(
-            text = item.title,
-            style = MaterialTheme.typography.titleMedium.copy(
-              color = Color.White,
-              fontSize = 14.sp,
-              fontWeight = FontWeight.SemiBold,
-            ),
-          )
-          Text(
-            text = item.timeAgo,
-            style = MaterialTheme.typography.labelSmall.copy(
-              color = Color.White.copy(alpha = 0.65f),
-            ),
-          )
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-          text = item.body,
-          style = MaterialTheme.typography.bodyMedium.copy(
-            color = Color.White.copy(alpha = 0.84f),
-          ),
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
     }
   }
 }

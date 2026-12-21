@@ -1,5 +1,6 @@
 package com.example.ui.overlays
 
+import com.example.ui.theme.LuminaMotion
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -70,19 +71,13 @@ fun SpotlightSearchOverlay(
 ) {
   val morphProgress by animateFloatAsState(
     targetValue = if (state.spotlightOpen) 1f else 0f,
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
+    animationSpec = LuminaMotion.fluid(),
     label = "spotlightMorph",
   )
 
   val morphBlur by animateDpAsState(
     targetValue = if (state.spotlightOpen) 0.dp else 18.dp,
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
+    animationSpec = LuminaMotion.fluid(),
     label = "spotlightMorphBlur",
   )
 

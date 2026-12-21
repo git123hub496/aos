@@ -6,8 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
-import android.provider.Settings
 import android.view.KeyEvent
+import android.view.View
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
@@ -18,12 +18,13 @@ import com.example.model.AppCategory
 import com.example.model.CalendarEvent
 import com.example.model.HomeGridItem
 import com.example.model.InstalledApp
-import com.example.model.NotificationItem
 import com.example.model.RecentAppCard
 import com.example.model.WeatherTelemetry
 import com.example.model.WidgetProviderPreview
 import com.example.model.WidgetType
-import com.example.service.GlobalEdgeOverlayService
+import com.example.media.MediaMonitor
+import com.example.media.NowPlaying
+import com.example.service.AosShadeService
 import com.example.ui.glass.WallpaperPreset
 import com.example.widgets.LauncherWidgetHostManager
 import kotlinx.coroutines.delay
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,7 +53,7 @@ data class LuminaUiState(
   val focusMode: Boolean = false,
   val isDefaultHomeApp: Boolean = false,
   val canWriteSystemSettings: Boolean = false,
-  val canDrawOverlays: Boolean = false,
+  /** True when the aOS accessibility service (system-wide Control Center) is enabled. */
   val edgeOverlayEnabled: Boolean = false,
   val currentTimeText: String = "9:41",
   val currentDateLabel: String = "SUNDAY",
@@ -66,6 +68,8 @@ data class LuminaUiState(
   val widgetsLoading: Boolean = false,
   // Real device media & timer controls in Control Center
   val isMusicPlaying: Boolean = false,
+  val nowPlaying: NowPlaying? = null,
+  val mediaAccessGranted: Boolean = false,
   val timerActive: Boolean = false,
   val timerPaused: Boolean = false,
   val timerTotalSeconds: Int = 300,
@@ -78,9 +82,15 @@ data class LuminaUiState(
   val isEditMode: Boolean = false,
   val selectedReorderItemId: String? = null,
   val widgetDrawerOpen: Boolean = false,
+  /** Saved order of home widgets: "w_WEATHER", "w_CALENDAR", "a_<appWidgetId>". */
+  val widgetOrder: List<String> = emptyList(),
+  /** Saved order of apps inside each App Library category (category name -> app ids). */
+  val hubAppOrder: Map<String, List<String>> = emptyMap(),
+  /** Id of the app currently being launched (drives the home-screen zoom-out animation). */
+  val launchingAppId: String? = null,
   // Overlays & navigation
   val controlShadeProgress: Float = 0f,
-  val notificationShadeProgress: Float = 0f,
+  val shadeDragging: Boolean = false,
   val spotlightOpen: Boolean = false,
   val spotlightQuery: String = "",
   val openFolderId: String? = null,
@@ -92,8 +102,7 @@ data class LuminaUiState(
   val isAppSwitcherOpen: Boolean = false,
   val recentApps: List<RecentAppCard> = emptyList(),
   val iconBoundsMap: Map<String, Rect> = emptyMap(),
-  // Notification & calendar data
-  val notifications: List<NotificationItem> = emptyList(),
+  // Calendar data
   val calendarEvents: List<CalendarEvent> = emptyList(),
 )
 
@@ -101,9 +110,30 @@ class LuminaViewModel : ViewModel() {
   private val _uiState = MutableStateFlow(LuminaUiState())
   val uiState: StateFlow<LuminaUiState> = _uiState.asStateFlow()
 
+  private var mediaJob: Job? = null
+
   init {
     refreshClock()
     startTickerLoop()
+  }
+
+  /** Starts (or re-checks) the now-playing monitor. Safe to call on every resume. */
+  fun startMediaMonitor(context: Context) {
+    MediaMonitor.start(context)
+    if (mediaJob?.isActive == true) return
+    mediaJob =
+      viewModelScope.launch {
+        launch {
+          MediaMonitor.nowPlaying.collect { np ->
+            _uiState.update { it.copy(nowPlaying = np) }
+          }
+        }
+        launch {
+          MediaMonitor.hasAccess.collect { granted ->
+            _uiState.update { it.copy(mediaAccessGranted = granted) }
+          }
+        }
+      }
   }
 
   private fun refreshClock() {
@@ -157,7 +187,6 @@ class LuminaViewModel : ViewModel() {
         WallpaperPreset.entries.firstOrNull { it.name == name }
       } ?: WallpaperPreset.SPATIAL_GLASS
     val savedMidnight = SystemDeviceRepository.readSavedMidnightMode(context)
-    val savedOverlay = SystemDeviceRepository.readSavedEdgeOverlayEnabled(context)
 
     viewModelScope.launch {
       val customBmp = SystemDeviceRepository.loadSavedCustomWallpaper(context)
@@ -172,12 +201,39 @@ class LuminaViewModel : ViewModel() {
           wallpaperPreset = effectivePreset,
           customWallpaperBitmap = customBmp,
           isMidnightMode = savedMidnight,
-          edgeOverlayEnabled = savedOverlay && SystemDeviceRepository.canDrawOverlays(context),
+          edgeOverlayEnabled = AosShadeService.isEnabled(context),
+          widgetOrder = SystemDeviceRepository.readOrder(context, "widgets"),
         )
       }
-      if (savedOverlay && SystemDeviceRepository.canDrawOverlays(context)) {
-        GlobalEdgeOverlayService.startIfPermitted(context)
+      // The wallpaper is a device-wide setting: make the very first launch push aOS's wallpaper
+      // to the system (home + lock) so it is not only painted inside the launcher.
+      if (!SystemDeviceRepository.isDeviceWallpaperSynced(context)) {
+        syncWallpaperToDevice(context, effectivePreset, customBmp)
       }
+    }
+  }
+
+  /** Minimal init used by the system-wide Control Center window (no app list, no weather). */
+  fun initializeShadeData(context: Context) {
+    reloadSharedSettings(context)
+    refreshDeviceControls(context)
+  }
+
+  /** Re-reads settings that another process-local instance (the Control Center) may have changed. */
+  fun reloadSharedSettings(context: Context) {
+    val midnight = SystemDeviceRepository.readSavedMidnightMode(context)
+    _uiState.update { if (it.isMidnightMode == midnight) it else it.copy(isMidnightMode = midnight) }
+  }
+
+  private fun syncWallpaperToDevice(
+    context: Context,
+    preset: WallpaperPreset,
+    custom: ImageBitmap?,
+  ) {
+    val appCtx = context.applicationContext
+    viewModelScope.launch {
+      val ok = SystemDeviceRepository.applyWallpaperToDevice(appCtx, preset, custom)
+      if (ok) SystemDeviceRepository.markDeviceWallpaperSynced(appCtx)
     }
   }
 
@@ -192,8 +248,9 @@ class LuminaViewModel : ViewModel() {
     val musicActive = SystemDeviceRepository.isMusicActive(context)
     val isHome = SystemDeviceRepository.isDefaultHomeApp(context)
     val canWrite = SystemDeviceRepository.canWriteSystemSettings(context)
-    val canOverlay = SystemDeviceRepository.canDrawOverlays(context)
+    val shadeServiceOn = AosShadeService.isEnabled(context)
 
+    startMediaMonitor(context)
     _uiState.update {
       it.copy(
         volume = volume,
@@ -206,7 +263,7 @@ class LuminaViewModel : ViewModel() {
         isMusicPlaying = musicActive,
         isDefaultHomeApp = isHome,
         canWriteSystemSettings = canWrite,
-        canDrawOverlays = canOverlay,
+        edgeOverlayEnabled = shadeServiceOn,
       )
     }
   }
@@ -221,14 +278,25 @@ class LuminaViewModel : ViewModel() {
         val remainingEssential = essentialPool.drop(4)
         val page0 = remainingEssential.take(16).map { HomeGridItem.AppItem(it) }
         val page1 = remainingEssential.drop(16).take(16).map { HomeGridItem.AppItem(it) }
+        val hubOrder =
+          AppCategory.entries.associate { c ->
+            c.name to SystemDeviceRepository.readOrder(context, "hub_${c.name}")
+          }
         state.copy(
           installedApps = apps,
           dockApps = dock,
-          page0Items = page0,
-          page1Items = page1,
+          page0Items = applySavedOrder(page0, SystemDeviceRepository.readOrder(context, "page0")),
+          page1Items = applySavedOrder(page1, SystemDeviceRepository.readOrder(context, "page1")),
+          hubAppOrder = hubOrder,
         )
       }
     }
+  }
+
+  private fun applySavedOrder(items: List<HomeGridItem>, saved: List<String>): List<HomeGridItem> {
+    if (saved.isEmpty()) return items
+    val rank = saved.withIndex().associate { it.value to it.index }
+    return items.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
   }
 
   fun loadSavedAndAvailableWidgets(widgetHostManager: LauncherWidgetHostManager) {
@@ -287,6 +355,7 @@ class LuminaViewModel : ViewModel() {
   fun setWallpaperPreset(context: Context, preset: WallpaperPreset) {
     SystemDeviceRepository.savePrefs(context, wallpaperPreset = preset.name)
     _uiState.update { it.copy(wallpaperPreset = preset) }
+    syncWallpaperToDevice(context, preset, _uiState.value.customWallpaperBitmap)
   }
 
   fun applyPickedWallpaper(context: Context, uri: Uri) {
@@ -300,6 +369,7 @@ class LuminaViewModel : ViewModel() {
             wallpaperPreset = WallpaperPreset.CUSTOM_PHOTO,
           )
         }
+        syncWallpaperToDevice(context, WallpaperPreset.CUSTOM_PHOTO, bmp)
       }
     }
   }
@@ -310,18 +380,6 @@ class LuminaViewModel : ViewModel() {
       SystemDeviceRepository.savePrefs(context, isMidnight = next)
       state.copy(isMidnightMode = next)
     }
-  }
-
-  fun setEdgeOverlayEnabled(context: Context, enabled: Boolean) {
-    val canDraw = SystemDeviceRepository.canDrawOverlays(context)
-    val effective = enabled && canDraw
-    SystemDeviceRepository.savePrefs(context, edgeOverlayEnabled = effective)
-    if (effective) {
-      GlobalEdgeOverlayService.startIfPermitted(context)
-    } else {
-      GlobalEdgeOverlayService.stop(context)
-    }
-    _uiState.update { it.copy(edgeOverlayEnabled = effective, canDrawOverlays = canDraw) }
   }
 
   fun onLocationPermissionResult(context: Context, granted: Boolean) {
@@ -352,8 +410,17 @@ class LuminaViewModel : ViewModel() {
     }
   }
 
-  fun launchRealApp(context: Context, app: InstalledApp) {
-    val launched = SystemDeviceRepository.launchApp(context, app)
+  /**
+   * Launches [app]. When [sourceView]/[sourceBounds] are known the system animates the app window
+   * growing out of the tapped icon, and the home screen zooms away behind it.
+   */
+  fun launchRealApp(
+    context: Context,
+    app: InstalledApp,
+    sourceView: View? = null,
+    sourceBounds: Rect? = null,
+  ) {
+    val launched = SystemDeviceRepository.launchApp(context, app, sourceView, sourceBounds)
     if (launched) {
       _uiState.update { state ->
         val updatedRecents =
@@ -361,9 +428,9 @@ class LuminaViewModel : ViewModel() {
             state.recentApps.filterNot { it.app.id == app.id }
         state.copy(
           recentApps = updatedRecents.take(8),
+          launchingAppId = app.id,
           isAppSwitcherOpen = false,
           controlShadeProgress = 0f,
-          notificationShadeProgress = 0f,
           spotlightOpen = false,
           openFolderId = null,
           openHubCategory = null,
@@ -374,13 +441,13 @@ class LuminaViewModel : ViewModel() {
     }
   }
 
-  fun launchCalendarFromWidget(context: Context) {
-    SystemDeviceRepository.openCalendarApp(context, _uiState.value.installedApps)
+  /** Called when the launcher comes back to the foreground. */
+  fun onReturnedHome() {
+    _uiState.update { if (it.launchingAppId == null) it else it.copy(launchingAppId = null) }
   }
 
-  fun launchCameraFromLockCover(context: Context) {
-    setNotificationShadeProgress(0f)
-    SystemDeviceRepository.openCameraApp(context, _uiState.value.installedApps)
+  fun launchCalendarFromWidget(context: Context) {
+    SystemDeviceRepository.openCalendarApp(context, _uiState.value.installedApps)
   }
 
   fun launchMapsFromWeather(context: Context) {
@@ -463,18 +530,21 @@ class LuminaViewModel : ViewModel() {
   }
 
   fun toggleMusicPlayPause(context: Context) {
-    SystemDeviceRepository.dispatchMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-    _uiState.update { it.copy(isMusicPlaying = !it.isMusicPlaying) }
+    MediaMonitor.playPause {
+      SystemDeviceRepository.dispatchMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+    }
   }
 
   fun skipNextTrack(context: Context) {
-    SystemDeviceRepository.dispatchMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT)
-    _uiState.update { it.copy(isMusicPlaying = true) }
+    MediaMonitor.next {
+      SystemDeviceRepository.dispatchMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT)
+    }
   }
 
   fun skipPreviousTrack(context: Context) {
-    SystemDeviceRepository.dispatchMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-    _uiState.update { it.copy(isMusicPlaying = true) }
+    MediaMonitor.previous {
+      SystemDeviceRepository.dispatchMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+    }
   }
 
   fun startOrToggleTimer(seconds: Int = 300) {
@@ -496,20 +566,13 @@ class LuminaViewModel : ViewModel() {
     _uiState.update {
       it.copy(
         controlShadeProgress = progress.coerceIn(0f, 1f),
-        notificationShadeProgress = if (progress > 0f) 0f else it.notificationShadeProgress,
         contextMenuApp = null,
       )
     }
   }
 
-  fun setNotificationShadeProgress(progress: Float) {
-    _uiState.update {
-      it.copy(
-        notificationShadeProgress = progress.coerceIn(0f, 1f),
-        controlShadeProgress = if (progress > 0f) 0f else it.controlShadeProgress,
-        contextMenuApp = null,
-      )
-    }
+  fun setShadeDragging(dragging: Boolean) {
+    _uiState.update { if (it.shadeDragging == dragging) it else it.copy(shadeDragging = dragging) }
   }
 
   fun openAppContextMenu(app: InstalledApp, pageIndex: Int, itemId: String?, boundsKey: String?) {
@@ -526,16 +589,6 @@ class LuminaViewModel : ViewModel() {
 
   fun dismissAppContextMenu() {
     _uiState.update { it.copy(contextMenuApp = null, contextMenuItemId = null) }
-  }
-
-  fun dismissNotification(id: String) {
-    _uiState.update { state ->
-      state.copy(notifications = state.notifications.filterNot { it.id == id })
-    }
-  }
-
-  fun clearAllNotifications() {
-    _uiState.update { it.copy(notifications = emptyList()) }
   }
 
   fun setSpotlightOpen(open: Boolean) {
@@ -669,6 +722,42 @@ class LuminaViewModel : ViewModel() {
     }
   }
 
+  /** Persists the current app/folder order of a home page. Call when a drag finishes. */
+  fun persistPageOrder(context: Context, pageIndex: Int) {
+    val items = if (pageIndex == 0) _uiState.value.page0Items else _uiState.value.page1Items
+    SystemDeviceRepository.saveOrder(context, "page$pageIndex", items.map { it.id })
+  }
+
+  /** Reorders home widgets by id ("w_WEATHER", "w_CALENDAR", "a_<id>"). */
+  fun moveWidget(currentIds: List<String>, fromIndex: Int, toIndex: Int) {
+    if (fromIndex !in currentIds.indices || toIndex !in currentIds.indices || fromIndex == toIndex) return
+    val next = currentIds.toMutableList()
+    val moved = next.removeAt(fromIndex)
+    next.add(toIndex, moved)
+    _uiState.update { it.copy(widgetOrder = next) }
+  }
+
+  fun persistWidgetOrder(context: Context) {
+    SystemDeviceRepository.saveOrder(context, "widgets", _uiState.value.widgetOrder)
+  }
+
+  /** Reorders apps inside an App Library category. [currentIds] is the order currently shown. */
+  fun moveHubApp(category: AppCategory, currentIds: List<String>, fromIndex: Int, toIndex: Int) {
+    if (fromIndex !in currentIds.indices || toIndex !in currentIds.indices || fromIndex == toIndex) return
+    val next = currentIds.toMutableList()
+    val moved = next.removeAt(fromIndex)
+    next.add(toIndex, moved)
+    _uiState.update { it.copy(hubAppOrder = it.hubAppOrder + (category.name to next)) }
+  }
+
+  fun persistHubOrder(context: Context, category: AppCategory) {
+    SystemDeviceRepository.saveOrder(
+      context,
+      "hub_${category.name}",
+      _uiState.value.hubAppOrder[category.name].orEmpty(),
+    )
+  }
+
   fun updateIconBounds(key: String, rect: Rect) {
     _uiState.update { state ->
       if (state.iconBoundsMap[key] == rect) state
@@ -685,7 +774,6 @@ class LuminaViewModel : ViewModel() {
         openHubCategory = null,
         spotlightOpen = false,
         controlShadeProgress = 0f,
-        notificationShadeProgress = 0f,
       )
     }
   }
@@ -695,7 +783,6 @@ class LuminaViewModel : ViewModel() {
       it.copy(
         isAppSwitcherOpen = true,
         controlShadeProgress = 0f,
-        notificationShadeProgress = 0f,
         spotlightOpen = false,
         openFolderId = null,
         openHubCategory = null,

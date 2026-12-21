@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.AddedAndroidWidget
 import com.example.model.AppCategory
 import com.example.model.FolderData
 import com.example.model.HomeGridItem
@@ -87,8 +90,12 @@ fun LuminaHomeWorkspace(
   onExitEditMode: () -> Unit,
   onOpenWidgetDrawer: () -> Unit,
   onRemoveItem: (Int, String) -> Unit,
-  onReorderTap: (Int, String) -> Unit,
   onMoveGridItem: (Int, Int, Int) -> Unit,
+  onPersistPageOrder: (Int) -> Unit,
+  onMoveWidget: (List<String>, Int, Int) -> Unit,
+  onPersistWidgetOrder: () -> Unit,
+  onMoveHubApp: (AppCategory, List<String>, Int, Int) -> Unit,
+  onPersistHubOrder: (AppCategory) -> Unit,
   onToggleWidget: (WidgetType) -> Unit,
   onRemoveAndroidWidget: (Int) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
@@ -157,6 +164,11 @@ fun LuminaHomeWorkspace(
     // Dynamic Horizontal Pager: 2 pages (Home, App Library) unless Page 2 has items/widgets
     HorizontalPager(
       state = pagerState,
+      flingBehavior =
+        PagerDefaults.flingBehavior(
+          state = pagerState,
+          snapAnimationSpec = spring(dampingRatio = 0.9f, stiffness = 420f),
+        ),
       modifier =
         Modifier
           .weight(1f)
@@ -192,8 +204,10 @@ fun LuminaHomeWorkspace(
             onOpenFolder = onOpenFolder,
             onOpenAppContextMenu = { app, itemId, key -> onOpenAppContextMenu(app, 0, itemId, key) },
             onRemoveItem = { id -> onRemoveItem(0, id) },
-            onReorderTap = { id -> onReorderTap(0, id) },
             onMoveItem = { from, to -> onMoveGridItem(0, from, to) },
+            onPersistOrder = { onPersistPageOrder(0) },
+            onMoveWidget = onMoveWidget,
+            onPersistWidgetOrder = onPersistWidgetOrder,
             onToggleWidget = onToggleWidget,
             onRemoveAndroidWidget = onRemoveAndroidWidget,
             onRecordBounds = onRecordBounds,
@@ -206,8 +220,10 @@ fun LuminaHomeWorkspace(
             onOpenFolder = onOpenFolder,
             onOpenAppContextMenu = { app, itemId, key -> onOpenAppContextMenu(app, 1, itemId, key) },
             onRemoveItem = { id -> onRemoveItem(1, id) },
-            onReorderTap = { id -> onReorderTap(1, id) },
             onMoveItem = { from, to -> onMoveGridItem(1, from, to) },
+            onPersistOrder = { onPersistPageOrder(1) },
+            onMoveWidget = onMoveWidget,
+            onPersistWidgetOrder = onPersistWidgetOrder,
             onRemoveAndroidWidget = onRemoveAndroidWidget,
             onRecordBounds = onRecordBounds,
           )
@@ -290,6 +306,84 @@ fun LuminaHomeWorkspace(
   }
 }
 
+/** One reorderable widget on a home page. */
+private sealed interface WidgetEntry {
+  val id: String
+  val span: Int
+
+  data class BuiltIn(val type: WidgetType) : WidgetEntry {
+    override val id = "w_${type.name}"
+    override val span = 1
+  }
+
+  data class Android(val widget: AddedAndroidWidget) : WidgetEntry {
+    override val id = "a_${widget.appWidgetId}"
+    override val span = 2
+  }
+}
+
+@Composable
+private fun HomeWidgetsGrid(
+  entries: List<WidgetEntry>,
+  state: LuminaUiState,
+  widgetHostManager: LauncherWidgetHostManager,
+  onWeatherClick: () -> Unit,
+  onCalendarClick: () -> Unit,
+  onToggleWidget: (WidgetType) -> Unit,
+  onRemoveAndroidWidget: (Int) -> Unit,
+  onMoveWidget: (List<String>, Int, Int) -> Unit,
+  onPersistWidgetOrder: () -> Unit,
+) {
+  if (entries.isEmpty()) return
+  val ids = entries.map { it.id }
+  ReorderableGrid(
+    items = entries,
+    key = { it.id },
+    columns = 2,
+    dragEnabled = state.isEditMode,
+    onMove = { from, to -> onMoveWidget(ids, from, to) },
+    onDragEnd = onPersistWidgetOrder,
+    horizontalSpacing = 18.dp,
+    verticalSpacing = 12.dp,
+    spanOf = { it.span },
+  ) { entry, _ ->
+    Box(modifier = Modifier.fillMaxWidth()) {
+      when (entry) {
+        is WidgetEntry.BuiltIn ->
+          when (entry.type) {
+            WidgetType.WEATHER -> {
+              WeatherWidgetCard(state = state, onClick = { if (!state.isEditMode) onWeatherClick() })
+              if (state.isEditMode) MinusRemoveBadge(onClick = { onToggleWidget(WidgetType.WEATHER) })
+            }
+            WidgetType.CALENDAR -> {
+              CalendarAgendaWidgetCard(state = state, onClick = { if (!state.isEditMode) onCalendarClick() })
+              if (state.isEditMode) MinusRemoveBadge(onClick = { onToggleWidget(WidgetType.CALENDAR) })
+            }
+          }
+        is WidgetEntry.Android -> {
+          AndroidWidgetHostCard(
+            widget = entry.widget,
+            hostManager = widgetHostManager,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (state.isEditMode) {
+            MinusRemoveBadge(onClick = { onRemoveAndroidWidget(entry.widget.appWidgetId) })
+          }
+        }
+      }
+    }
+  }
+}
+
+private fun orderedWidgets(
+  entries: List<WidgetEntry>,
+  saved: List<String>,
+): List<WidgetEntry> {
+  if (saved.isEmpty()) return entries
+  val rank = saved.withIndex().associate { it.value to it.index }
+  return entries.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+}
+
 @Composable
 private fun HomePageZero(
   state: LuminaUiState,
@@ -300,8 +394,10 @@ private fun HomePageZero(
   onOpenFolder: (String) -> Unit,
   onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
   onRemoveItem: (String) -> Unit,
-  onReorderTap: (String) -> Unit,
   onMoveItem: (Int, Int) -> Unit,
+  onPersistOrder: () -> Unit,
+  onMoveWidget: (List<String>, Int, Int) -> Unit,
+  onPersistWidgetOrder: () -> Unit,
   onToggleWidget: (WidgetType) -> Unit,
   onRemoveAndroidWidget: (Int) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
@@ -311,6 +407,17 @@ private fun HomePageZero(
   }
   val maxGridSlots = if (page0AndroidWidgets.isNotEmpty()) 8 else 16
 
+  val widgetEntries =
+    remember(state.visibleWidgets, page0AndroidWidgets, state.widgetOrder) {
+      val all =
+        buildList<WidgetEntry> {
+          if (state.visibleWidgets.contains(WidgetType.WEATHER)) add(WidgetEntry.BuiltIn(WidgetType.WEATHER))
+          if (state.visibleWidgets.contains(WidgetType.CALENDAR)) add(WidgetEntry.BuiltIn(WidgetType.CALENDAR))
+          page0AndroidWidgets.take(1).forEach { add(WidgetEntry.Android(it)) }
+        }
+      orderedWidgets(all, state.widgetOrder)
+    }
+
   Column(
     modifier =
       Modifier
@@ -318,62 +425,27 @@ private fun HomePageZero(
         .padding(horizontal = 20.dp, vertical = 2.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    val showWeather = state.visibleWidgets.contains(WidgetType.WEATHER)
-    val showCalendar = state.visibleWidgets.contains(WidgetType.CALENDAR)
-
-    if (showWeather || showCalendar) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
-        if (showWeather) {
-          Box(modifier = Modifier.weight(1f)) {
-            WeatherWidgetCard(
-              state = state,
-              onClick = { if (!state.isEditMode) onWeatherClick() },
-            )
-            if (state.isEditMode) {
-              MinusRemoveBadge(onClick = { onToggleWidget(WidgetType.WEATHER) })
-            }
-          }
-        }
-        if (showCalendar) {
-          Box(modifier = Modifier.weight(1f)) {
-            CalendarAgendaWidgetCard(
-              state = state,
-              onClick = { if (!state.isEditMode) onCalendarClick() },
-            )
-            if (state.isEditMode) {
-              MinusRemoveBadge(onClick = { onToggleWidget(WidgetType.CALENDAR) })
-            }
-          }
-        }
-      }
-    }
-
-    page0AndroidWidgets.take(1).forEach { widget ->
-      Box(modifier = Modifier.fillMaxWidth()) {
-        AndroidWidgetHostCard(
-          widget = widget,
-          hostManager = widgetHostManager,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        if (state.isEditMode) {
-          MinusRemoveBadge(onClick = { onRemoveAndroidWidget(widget.appWidgetId) })
-        }
-      }
-    }
+    HomeWidgetsGrid(
+      entries = widgetEntries,
+      state = state,
+      widgetHostManager = widgetHostManager,
+      onWeatherClick = onWeatherClick,
+      onCalendarClick = onCalendarClick,
+      onToggleWidget = onToggleWidget,
+      onRemoveAndroidWidget = onRemoveAndroidWidget,
+      onMoveWidget = onMoveWidget,
+      onPersistWidgetOrder = onPersistWidgetOrder,
+    )
 
     HomeGridRows(
       items = state.page0Items.take(maxGridSlots),
       isEditMode = state.isEditMode,
-      selectedReorderId = state.selectedReorderItemId,
       onLaunchApp = onLaunchApp,
       onOpenFolder = onOpenFolder,
       onOpenAppContextMenu = onOpenAppContextMenu,
       onRemoveItem = onRemoveItem,
-      onReorderTap = onReorderTap,
       onMoveItem = onMoveItem,
+      onPersistOrder = onPersistOrder,
       onRecordBounds = onRecordBounds,
     )
   }
@@ -387,8 +459,10 @@ private fun HomePageOne(
   onOpenFolder: (String) -> Unit,
   onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
   onRemoveItem: (String) -> Unit,
-  onReorderTap: (String) -> Unit,
   onMoveItem: (Int, Int) -> Unit,
+  onPersistOrder: () -> Unit,
+  onMoveWidget: (List<String>, Int, Int) -> Unit,
+  onPersistWidgetOrder: () -> Unit,
   onRemoveAndroidWidget: (Int) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
 ) {
@@ -396,6 +470,13 @@ private fun HomePageOne(
     state.addedAndroidWidgets.filter { it.pageIndex == 1 }
   }
   val maxGridSlots = if (page1AndroidWidgets.isNotEmpty()) 12 else 20
+  val widgetEntries =
+    remember(page1AndroidWidgets, state.widgetOrder) {
+      orderedWidgets(
+        page1AndroidWidgets.take(2).map { WidgetEntry.Android(it) },
+        state.widgetOrder,
+      )
+    }
 
   Column(
     modifier =
@@ -404,29 +485,27 @@ private fun HomePageOne(
         .padding(horizontal = 20.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    page1AndroidWidgets.take(2).forEach { widget ->
-      Box(modifier = Modifier.fillMaxWidth()) {
-        AndroidWidgetHostCard(
-          widget = widget,
-          hostManager = widgetHostManager,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        if (state.isEditMode) {
-          MinusRemoveBadge(onClick = { onRemoveAndroidWidget(widget.appWidgetId) })
-        }
-      }
-    }
+    HomeWidgetsGrid(
+      entries = widgetEntries,
+      state = state,
+      widgetHostManager = widgetHostManager,
+      onWeatherClick = {},
+      onCalendarClick = {},
+      onToggleWidget = {},
+      onRemoveAndroidWidget = onRemoveAndroidWidget,
+      onMoveWidget = onMoveWidget,
+      onPersistWidgetOrder = onPersistWidgetOrder,
+    )
 
     HomeGridRows(
       items = state.page1Items.take(maxGridSlots),
       isEditMode = state.isEditMode,
-      selectedReorderId = state.selectedReorderItemId,
       onLaunchApp = onLaunchApp,
       onOpenFolder = onOpenFolder,
       onOpenAppContextMenu = onOpenAppContextMenu,
       onRemoveItem = onRemoveItem,
-      onReorderTap = onReorderTap,
       onMoveItem = onMoveItem,
+      onPersistOrder = onPersistOrder,
       onRecordBounds = onRecordBounds,
     )
   }
@@ -436,49 +515,35 @@ private fun HomePageOne(
 private fun HomeGridRows(
   items: List<HomeGridItem>,
   isEditMode: Boolean,
-  selectedReorderId: String?,
   onLaunchApp: (InstalledApp) -> Unit,
   onOpenFolder: (String) -> Unit,
   onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
   onRemoveItem: (String) -> Unit,
-  onReorderTap: (String) -> Unit,
   onMoveItem: (Int, Int) -> Unit,
+  onPersistOrder: () -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
 ) {
-  val rows = items.chunked(4)
-  Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    rows.forEachIndexed { rowIndex, rowItems ->
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-      ) {
-        rowItems.forEachIndexed { colIndex, item ->
-          val flatIndex = rowIndex * 4 + colIndex
-          Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-            HomeGridSlot(
-              item = item,
-              index = flatIndex,
-              totalCount = items.size,
-              isEditMode = isEditMode,
-              isSelected = selectedReorderId == item.id,
-              onLaunchApp = onLaunchApp,
-              onOpenFolder = onOpenFolder,
-              onOpenAppContextMenu = onOpenAppContextMenu,
-              onRemoveItem = { onRemoveItem(item.id) },
-              onReorderTap = { onReorderTap(item.id) },
-              onMoveByDelta = { delta ->
-                val target = (flatIndex + delta).coerceIn(0, items.lastIndex)
-                onMoveItem(flatIndex, target)
-              },
-              onRecordBounds = onRecordBounds,
-            )
-          }
-        }
-        repeat(4 - rowItems.size) {
-          Spacer(modifier = Modifier.weight(1f))
-        }
-      }
-    }
+  ReorderableGrid(
+    items = items,
+    key = { it.id },
+    columns = 4,
+    dragEnabled = isEditMode,
+    onMove = onMoveItem,
+    onDragEnd = onPersistOrder,
+    horizontalSpacing = 16.dp,
+    verticalSpacing = 12.dp,
+  ) { item, dragging ->
+    HomeGridSlot(
+      item = item,
+      index = items.indexOfFirst { it.id == item.id },
+      isEditMode = isEditMode,
+      dragging = dragging,
+      onLaunchApp = onLaunchApp,
+      onOpenFolder = onOpenFolder,
+      onOpenAppContextMenu = onOpenAppContextMenu,
+      onRemoveItem = { onRemoveItem(item.id) },
+      onRecordBounds = onRecordBounds,
+    )
   }
 }
 
@@ -486,55 +551,18 @@ private fun HomeGridRows(
 private fun HomeGridSlot(
   item: HomeGridItem,
   index: Int,
-  totalCount: Int,
   isEditMode: Boolean,
-  isSelected: Boolean,
+  dragging: Boolean,
   onLaunchApp: (InstalledApp) -> Unit,
   onOpenFolder: (String) -> Unit,
   onOpenAppContextMenu: (InstalledApp, String, String) -> Unit,
   onRemoveItem: () -> Unit,
-  onReorderTap: () -> Unit,
-  onMoveByDelta: (Int) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
 ) {
-  val tilt = jiggleAngle(isEditMode = isEditMode, seed = index)
-  var dragOffsetX by remember { mutableFloatStateOf(0f) }
-  var dragOffsetY by remember { mutableFloatStateOf(0f) }
+  val tilt = if (dragging) 0f else jiggleAngle(isEditMode = isEditMode, seed = index.coerceAtLeast(0))
 
   Box(
-    modifier =
-      Modifier
-        .offset { IntOffset(dragOffsetX.roundToInt(), dragOffsetY.roundToInt()) }
-        .graphicsLayer {
-          rotationZ = tilt
-          if (isSelected) {
-            scaleX = 1.08f
-            scaleY = 1.08f
-          }
-        }
-        .pointerInput(isEditMode, index, totalCount) {
-          if (isEditMode) {
-            detectDragGesturesAfterLongPress(
-              onDrag = { change, dragAmount ->
-                change.consume()
-                dragOffsetX += dragAmount.x
-                dragOffsetY += dragAmount.y
-              },
-              onDragEnd = {
-                val colShift = (dragOffsetX / 170f).roundToInt()
-                val rowShift = (dragOffsetY / 190f).roundToInt() * 4
-                val delta = colShift + rowShift
-                if (delta != 0) onMoveByDelta(delta)
-                dragOffsetX = 0f
-                dragOffsetY = 0f
-              },
-              onDragCancel = {
-                dragOffsetX = 0f
-                dragOffsetY = 0f
-              },
-            )
-          }
-        },
+    modifier = Modifier.fillMaxWidth().graphicsLayer { rotationZ = tilt },
     contentAlignment = Alignment.TopCenter,
   ) {
     when (item) {
@@ -553,18 +581,12 @@ private fun HomeGridSlot(
                     if (!isEditMode) onOpenAppContextMenu(item.app, item.id, key)
                   },
                   onTap = {
-                    if (isEditMode) onReorderTap() else onLaunchApp(item.app)
+                    if (!isEditMode) onLaunchApp(item.app)
                   },
                 )
               },
         ) {
-          Box(
-            modifier =
-              if (isSelected) Modifier.border(2.dp, LuminaCyan, LuminaSquircleShape)
-              else Modifier,
-          ) {
-            LuminaSquircleIcon(app = item.app, size = 62.dp)
-          }
+          LuminaSquircleIcon(app = item.app, size = 62.dp)
           Text(
             text = item.app.title,
             style =
@@ -582,8 +604,8 @@ private fun HomeGridSlot(
       is HomeGridItem.FolderItem -> {
         FolderMiniIcon(
           folder = item.folder,
-          isSelected = isSelected,
-          onTap = { if (isEditMode) onReorderTap() else onOpenFolder(item.folder.id) },
+          isSelected = false,
+          onTap = { if (!isEditMode) onOpenFolder(item.folder.id) },
         )
       }
     }
@@ -591,7 +613,7 @@ private fun HomeGridSlot(
     if (isEditMode) {
       MinusRemoveBadge(
         onClick = onRemoveItem,
-        modifier = Modifier.align(Alignment.TopStart).offset(x = (-4).dp, y = (-4).dp),
+        modifier = Modifier.align(Alignment.TopStart).offset(x = 4.dp, y = (-4).dp),
       )
     }
   }

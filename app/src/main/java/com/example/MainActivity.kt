@@ -18,10 +18,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.animation.core.spring
+import androidx.compose.runtime.State
+import androidx.compose.runtime.rememberUpdatedState
+import com.example.ui.glass.recordBackdrop
+import com.example.ui.theme.LuminaMotion
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -55,10 +61,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.SystemDeviceRepository
 import com.example.model.HomeGridItem
-import com.example.service.GlobalEdgeOverlayService
+import com.example.media.MediaMonitor
+import com.example.service.AosShadeService
 import com.example.state.LuminaViewModel
 import com.example.ui.components.LuminaStatusBar
-import com.example.ui.components.NotificationLockCoverOverlay
+import com.example.model.InstalledApp
 import com.example.ui.components.QuickControlShadeOverlay
 import com.example.ui.glass.LocalLuminaBackdrop
 import com.example.ui.glass.LuminaBackdropInfo
@@ -72,18 +79,16 @@ import com.example.ui.home.LuminaHomeWorkspace
 import com.example.ui.overlays.SpotlightSearchOverlay
 import com.example.ui.theme.LuminaTheme
 import com.example.widgets.LauncherWidgetHostManager
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
 
-  private val externalOverlayRequest = MutableStateFlow<String?>(null)
-
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    // Status bar is drawn over the wallpaper; the navigation bar is left to the system (default
+    // style: transparent for gesture navigation, system scrim for 3-button navigation).
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
     )
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       window.attributes =
@@ -96,36 +101,17 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    handleOverlayIntent(intent)
 
     setContent {
       val luminaViewModel: LuminaViewModel = viewModel()
-      val incomingOverlay by externalOverlayRequest.collectAsStateWithLifecycle()
-      LuminaOsRoot(
-        viewModel = luminaViewModel,
-        externalOverlayTrigger = incomingOverlay,
-        onConsumeExternalOverlay = { externalOverlayRequest.value = null },
-      )
+      LuminaOsRoot(viewModel = luminaViewModel)
     }
-  }
-
-  override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    setIntent(intent)
-    handleOverlayIntent(intent)
-  }
-
-  private fun handleOverlayIntent(intent: Intent?) {
-    val mode = intent?.getStringExtra(GlobalEdgeOverlayService.EXTRA_OPEN_OVERLAY) ?: return
-    externalOverlayRequest.value = mode
   }
 }
 
 @Composable
 fun LuminaOsRoot(
   viewModel: LuminaViewModel,
-  externalOverlayTrigger: String? = null,
-  onConsumeExternalOverlay: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val activity = context as? Activity
@@ -188,14 +174,6 @@ fun LuminaOsRoot(
       }
     }
 
-  val overlayPermissionLauncher =
-    rememberLauncherForActivityResult(
-      contract = ActivityResultContracts.StartActivityForResult(),
-    ) {
-      val granted = SystemDeviceRepository.canDrawOverlays(context)
-      viewModel.setEdgeOverlayEnabled(context, granted)
-    }
-
   val widgetConfigLauncher =
     rememberLauncherForActivityResult(
       contract = ActivityResultContracts.StartActivityForResult(),
@@ -244,7 +222,11 @@ fun LuminaOsRoot(
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_START -> widgetHostManager.startListening()
-        Lifecycle.Event.ON_RESUME -> viewModel.refreshDeviceControls(context)
+        Lifecycle.Event.ON_RESUME -> {
+          viewModel.reloadSharedSettings(context)
+          viewModel.refreshDeviceControls(context)
+          viewModel.onReturnedHome()
+        }
         Lifecycle.Event.ON_STOP -> widgetHostManager.stopListening()
         else -> Unit
       }
@@ -270,41 +252,35 @@ fun LuminaOsRoot(
     }
   }
 
-  LaunchedEffect(externalOverlayTrigger) {
-    when (externalOverlayTrigger) {
-      GlobalEdgeOverlayService.OVERLAY_CONTROL -> {
-        viewModel.refreshDeviceControls(context)
-        viewModel.setControlShadeProgress(1f)
-        onConsumeExternalOverlay()
-      }
-      GlobalEdgeOverlayService.OVERLAY_LOCK -> {
-        viewModel.setNotificationShadeProgress(1f)
-        onConsumeExternalOverlay()
-      }
-    }
-  }
-
   val pageWidthPx = rootSize.width.toFloat().coerceAtLeast(1f)
-  val liveParallaxPx = (pagerState.currentPage + pagerState.currentPageOffsetFraction) * pageWidthPx
+
+  val hubPageIndex = if (hasPageOne) 2 else 1
+  // 0 on the home pages, 1 once the App Library is fully in view; follows the finger while swiping.
+  // Read only inside draw/layer lambdas so scrolling never recomposes the whole root.
+  val hubProgress: () -> Float = {
+    (pagerState.currentPage + pagerState.currentPageOffsetFraction - (hubPageIndex - 1))
+      .coerceIn(0f, 1f)
+  }
 
   val backdropInfo =
     remember(
       state.wallpaperPreset,
       state.customWallpaperBitmap,
       state.isMidnightMode,
-      liveParallaxPx,
       rootSize,
     ) {
       LuminaBackdropInfo(
         preset = state.wallpaperPreset,
         customWallpaperBitmap = state.customWallpaperBitmap,
         isMidnight = state.isMidnightMode,
-        parallaxOffsetPx = liveParallaxPx,
         rootSize = rootSize,
       )
     }
+  val parallaxProvider: () -> Float = {
+    (pagerState.currentPage + pagerState.currentPageOffsetFraction) * pageWidthPx
+  }
 
-  val shadeProgress = max(state.controlShadeProgress, state.notificationShadeProgress)
+  val shadeProgress = state.controlShadeProgress
   val hasForegroundOverlay =
     state.openFolderId != null ||
       state.openHubCategory != null ||
@@ -314,7 +290,7 @@ fun LuminaOsRoot(
       state.widgetDrawerOpen ||
       shadeProgress > 0.02f
 
-  val targetBlurDp =
+  val overlayBlurDp =
     when {
       shadeProgress > 0.02f -> (28f * shadeProgress).dp
       state.openFolderId != null ||
@@ -325,34 +301,74 @@ fun LuminaOsRoot(
       else -> 0.dp
     }
 
-  val animatedBlurDp by animateDpAsState(
-    targetValue = targetBlurDp,
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
-    label = "backdropBlur",
+  val animatedOverlayBlurDp by animateDpAsState(
+    targetValue = overlayBlurDp,
+    animationSpec = LuminaMotion.fluid(),
+    label = "overlayBlur",
   )
+  // The wallpaper additionally blurs gradually as you swipe into the App Library.
+  val wallpaperBlur =
+    Modifier.graphicsLayer {
+      val radiusDp = max(animatedOverlayBlurDp.value, 30f * hubProgress())
+      val px = radiusDp * density
+      renderEffect =
+        if (px > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          androidx.compose.ui.graphics.BlurEffect(px, px, androidx.compose.ui.graphics.TileMode.Clamp)
+        } else {
+          null
+        }
+    }
 
+  val launching = state.launchingAppId != null
   val homeScale by animateFloatAsState(
     targetValue =
       when {
+        launching -> 1.10f
         state.isAppSwitcherOpen -> 0.90f
         shadeProgress > 0.02f -> 1f - 0.04f * shadeProgress
         state.openFolderId != null || state.spotlightOpen || state.contextMenuApp != null -> 0.94f
         else -> 1f
       },
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
+    animationSpec = LuminaMotion.fluid(),
     label = "homeScale",
   )
+  val homeAlpha by animateFloatAsState(
+    targetValue = if (launching) 0f else 1f,
+    animationSpec = LuminaMotion.fluid(),
+    label = "homeAlpha",
+  )
+
+  // Live recordings of the scene so glass can show what is really behind it.
+  val wallpaperLayer = rememberGraphicsLayer()
+  val sceneLayer = rememberGraphicsLayer()
+  val overlayProgressState = rememberUpdatedState(
+    if (hasForegroundOverlay) 1f else 0f,
+  )
+  val overlayBlurScale by animateFloatAsState(
+    targetValue = overlayProgressState.value,
+    animationSpec = LuminaMotion.fluid(),
+    label = "glassBlurScale",
+  )
+  val overlayBlurScaleState = rememberUpdatedState(overlayBlurScale)
+  val homeBackdrop =
+    remember(backdropInfo, wallpaperLayer) { backdropInfo.copy(layer = wallpaperLayer) }
+  val overlayBackdrop =
+    remember(backdropInfo, sceneLayer, overlayBlurScaleState) {
+      backdropInfo.copy(layer = sceneLayer, blurScale = { overlayBlurScaleState.value })
+    }
+
+  val rootView = LocalView.current
+  val launchWithAnim: (InstalledApp) -> Unit = { app ->
+    val b = state.iconBoundsMap
+    val rect =
+      b["app_${app.id}"] ?: b["dock_${app.id}"] ?: b["hub_${app.id}"]
+        ?: b["cat_app_${app.id}"] ?: b["folder_app_${app.id}"]
+    viewModel.launchRealApp(context, app, rootView, rect)
+  }
 
   BackHandler(enabled = hasForegroundOverlay || state.isEditMode) {
     when {
       state.controlShadeProgress > 0f -> viewModel.setControlShadeProgress(0f)
-      state.notificationShadeProgress > 0f -> viewModel.setNotificationShadeProgress(0f)
       state.contextMenuApp != null -> viewModel.dismissAppContextMenu()
       state.spotlightOpen -> viewModel.setSpotlightOpen(false)
       state.openFolderId != null -> viewModel.openFolder(null)
@@ -372,17 +388,13 @@ fun LuminaOsRoot(
         ?.folder
     }
 
+  // Turning the system-wide Control Center on/off is an Accessibility setting.
   val onToggleEdgeOverlayAction: () -> Unit = {
-    if (!SystemDeviceRepository.canDrawOverlays(context)) {
-      val permIntent =
-        Intent(
-          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-          Uri.parse("package:${context.packageName}"),
-        )
-      runCatching { overlayPermissionLauncher.launch(permIntent) }
-    } else {
-      viewModel.setEdgeOverlayEnabled(context, !state.edgeOverlayEnabled)
-    }
+    runCatching { context.startActivity(AosShadeService.buildSettingsIntent()) }
+  }
+
+  val onRequestMediaAccessAction: () -> Unit = {
+    runCatching { context.startActivity(MediaMonitor.buildAccessSettingsIntent()) }
   }
 
   val onRequestDefaultHomeAction: () -> Unit = {
@@ -391,7 +403,7 @@ fun LuminaOsRoot(
   }
 
   LuminaTheme(isMidnight = state.isMidnightMode) {
-    CompositionLocalProvider(LocalLuminaBackdrop provides backdropInfo) {
+    CompositionLocalProvider(LocalLuminaBackdrop provides overlayBackdrop) {
       Box(
         modifier =
           Modifier
@@ -400,10 +412,15 @@ fun LuminaOsRoot(
             .onSizeChanged { rootSize = it }
             .imePadding(),
       ) {
-        // Layer 0: Full-screen Wallpaper with real-time parallax & optical blur
+        // Everything below the overlays is recorded so overlay glass can show what is behind it.
+        Box(modifier = Modifier.fillMaxSize().recordBackdrop(sceneLayer)) {
+        CompositionLocalProvider(LocalLuminaBackdrop provides homeBackdrop) {
+        // Layer 0: Full-screen Wallpaper with parallax; blurs gradually into the App Library
         MeshWallpaperLayer(
           backdrop = backdropInfo,
-          blurRadius = animatedBlurDp,
+          blurRadius = 0.dp,
+          parallaxProvider = parallaxProvider,
+          modifier = Modifier.recordBackdrop(wallpaperLayer).then(wallpaperBlur),
         )
 
         // Layer 1: Multi-Page Home Grid, Widgets, App Library & Dock
@@ -412,7 +429,7 @@ fun LuminaOsRoot(
           pagerState = pagerState,
           hasPageOne = hasPageOne,
           widgetHostManager = widgetHostManager,
-          onLaunchApp = { app -> viewModel.launchRealApp(context, app) },
+          onLaunchApp = launchWithAnim,
           onWeatherWidgetClick = {
             if (!state.weather.hasLocationPermission) {
               locationPermissionLauncher.launch(
@@ -436,8 +453,12 @@ fun LuminaOsRoot(
           onExitEditMode = { viewModel.setEditMode(false) },
           onOpenWidgetDrawer = { viewModel.setWidgetDrawerOpen(true) },
           onRemoveItem = { page, id -> viewModel.removeItemFromPage(page, id) },
-          onReorderTap = { page, id -> viewModel.handleEditReorderTap(page, id) },
           onMoveGridItem = { page, from, to -> viewModel.moveGridItem(page, from, to) },
+          onPersistPageOrder = { page -> viewModel.persistPageOrder(context, page) },
+          onMoveWidget = { ids, from, to -> viewModel.moveWidget(ids, from, to) },
+          onPersistWidgetOrder = { viewModel.persistWidgetOrder(context) },
+          onMoveHubApp = { cat, ids, from, to -> viewModel.moveHubApp(cat, ids, from, to) },
+          onPersistHubOrder = { cat -> viewModel.persistHubOrder(context, cat) },
           onToggleWidget = { widget -> viewModel.toggleWidgetVisibility(widget) },
           onRemoveAndroidWidget = { wid -> viewModel.removeAndroidWidget(widgetHostManager, wid) },
           onRecordBounds = { key, rect -> viewModel.updateIconBounds(key, rect) },
@@ -446,24 +467,30 @@ fun LuminaOsRoot(
               .graphicsLayer {
                 scaleX = homeScale
                 scaleY = homeScale
+                alpha = homeAlpha
               }
-              .compatBlur(animatedBlurDp),
+              .compatBlur(animatedOverlayBlurDp),
         )
+        }
+        }
 
         // Layer 2: Expanded Folder, Hub Category, Long-Press Context Menu & Customize Home Sheet
         FolderExpandedOverlay(
           folder = openFolderData,
           onDismiss = { viewModel.openFolder(null) },
           onRename = { id, title -> viewModel.renameFolder(id, title) },
-          onLaunchApp = { app -> viewModel.launchRealApp(context, app) },
+          onLaunchApp = launchWithAnim,
           onRecordBounds = { key, rect -> viewModel.updateIconBounds(key, rect) },
         )
 
         HubCategoryExpandedOverlay(
           category = state.openHubCategory,
           installedApps = state.installedApps,
+          savedOrder = state.openHubCategory?.let { state.hubAppOrder[it.name] }.orEmpty(),
+          onMoveApp = { cat, ids, from, to -> viewModel.moveHubApp(cat, ids, from, to) },
+          onPersistOrder = { cat -> viewModel.persistHubOrder(context, cat) },
           onDismiss = { viewModel.openHubCategory(null) },
-          onLaunchApp = { app -> viewModel.launchRealApp(context, app) },
+          onLaunchApp = launchWithAnim,
           onRecordBounds = { key, rect -> viewModel.updateIconBounds(key, rect) },
         )
 
@@ -474,7 +501,7 @@ fun LuminaOsRoot(
           rootHeightPx = rootSize.height.toFloat(),
           canRemove = state.contextMenuItemId != null,
           onDismiss = { viewModel.dismissAppContextMenu() },
-          onOpenApp = { app -> viewModel.launchRealApp(context, app) },
+          onOpenApp = launchWithAnim,
           onEnterEditMode = {
             viewModel.dismissAppContextMenu()
             viewModel.setEditMode(true)
@@ -541,11 +568,13 @@ fun LuminaOsRoot(
           rootHeightPx = rootSize.height.toFloat(),
           onQueryChange = { viewModel.updateSpotlightQuery(it) },
           onDismiss = { viewModel.setSpotlightOpen(false) },
-          onLaunchApp = { app -> viewModel.launchRealApp(context, app) },
+          onLaunchApp = launchWithAnim,
           onLaunchCalculator = { viewModel.launchCalculatorFromControlCenter(context) },
         )
 
-        // Layer 4: Control Shade (Top-Right 45%) & Notification/Lock Cover (Top-Left 55%)
+        // Layer 4: in-launcher Control Center. This is the fallback used while the aOS
+        // accessibility service is off; when it is on, the system-wide Control Center
+        // (AosShadeService) handles the top-right pull-down over every app, including this one.
         QuickControlShadeOverlay(
           state = state,
           onDismiss = { viewModel.setControlShadeProgress(0f) },
@@ -566,43 +595,24 @@ fun LuminaOsRoot(
           onToggleTheme = { viewModel.toggleMidnightMode(context) },
           onToggleEdgeOverlay = onToggleEdgeOverlayAction,
           onRequestDefaultHome = onRequestDefaultHomeAction,
+          onRequestMediaAccess = onRequestMediaAccessAction,
         )
 
-        NotificationLockCoverOverlay(
-          state = state,
-          onDismiss = { viewModel.setNotificationShadeProgress(0f) },
-          onDismissNotification = { viewModel.dismissNotification(it) },
-          onClearAll = { viewModel.clearAllNotifications() },
-          onOpenNotification = {
-            viewModel.setNotificationShadeProgress(0f)
-            if (!state.weather.hasLocationPermission) {
-              locationPermissionLauncher.launch(
-                arrayOf(
-                  Manifest.permission.ACCESS_FINE_LOCATION,
-                  Manifest.permission.ACCESS_COARSE_LOCATION,
-                ),
-              )
-            } else {
-              viewModel.launchMapsFromWeather(context)
-            }
-          },
-          onToggleFlashlight = { viewModel.toggleFlashlight(context) },
-          onLaunchCamera = { viewModel.launchCameraFromLockCover(context) },
-        )
-
-        // Layer 5: Top-Edge Gesture Capture Strip (under Android's real top status bar)
-        LuminaStatusBar(
-          onShadeDragStart = { viewModel.refreshDeviceControls(context) },
-          onControlShadeDrag = { viewModel.setControlShadeProgress(it) },
-          onNotificationShadeDrag = { viewModel.setNotificationShadeProgress(it) },
-          onControlShadeRelease = { progress ->
-            viewModel.setControlShadeProgress(if (progress > 0.22f) 1f else 0f)
-          },
-          onNotificationShadeRelease = { progress ->
-            viewModel.setNotificationShadeProgress(if (progress > 0.22f) 1f else 0f)
-          },
-          modifier = Modifier.align(Alignment.TopCenter),
-        )
+        // Layer 5: top-right pull-down zone (only while the system-wide one is not enabled)
+        if (!state.edgeOverlayEnabled) {
+          LuminaStatusBar(
+            onShadeDragStart = {
+              viewModel.refreshDeviceControls(context)
+              viewModel.setShadeDragging(true)
+            },
+            onControlShadeDrag = { viewModel.setControlShadeProgress(it) },
+            onControlShadeRelease = { progress ->
+              viewModel.setShadeDragging(false)
+              viewModel.setControlShadeProgress(if (progress > 0.22f) 1f else 0f)
+            },
+            modifier = Modifier.align(Alignment.TopEnd),
+          )
+        }
 
         if (state.flashlightOn) {
           Box(

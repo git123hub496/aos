@@ -33,6 +33,8 @@ fun LuminaSquircleIcon(
     tintColor = null,
     elevationShadow = 10.dp,
     refractionStrength = 10f,
+    // The opaque app art covers the glass, so sampling a backdrop here would be wasted GPU work.
+    showBackdrop = false,
   ) {
     Box(
       modifier =

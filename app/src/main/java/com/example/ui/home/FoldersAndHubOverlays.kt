@@ -1,6 +1,7 @@
 package com.example.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
+import com.example.ui.theme.LuminaMotion
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -287,10 +288,7 @@ fun FolderExpandedOverlay(
   onLaunchApp: (InstalledApp) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
 ) {
-  val springSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioLowBouncy,
-    stiffness = Spring.StiffnessMediumLow,
-  )
+  val springSpec = LuminaMotion.snappyFloat()
   AnimatedVisibility(
     visible = folder != null,
     enter = fadeIn(springSpec) + scaleIn(initialScale = 0.78f, animationSpec = springSpec),
@@ -377,22 +375,28 @@ fun FolderExpandedOverlay(
 fun HubCategoryExpandedOverlay(
   category: AppCategory?,
   installedApps: List<InstalledApp>,
+  savedOrder: List<String>,
+  onMoveApp: (AppCategory, List<String>, Int, Int) -> Unit,
+  onPersistOrder: (AppCategory) -> Unit,
   onDismiss: () -> Unit,
   onLaunchApp: (InstalledApp) -> Unit,
   onRecordBounds: (String, Rect) -> Unit,
 ) {
-  val springSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioLowBouncy,
-    stiffness = Spring.StiffnessMediumLow,
-  )
+  val springSpec = LuminaMotion.snappyFloat()
   AnimatedVisibility(
     visible = category != null,
     enter = fadeIn(springSpec) + scaleIn(initialScale = 0.80f, animationSpec = springSpec),
     exit = fadeOut() + scaleOut(targetScale = 0.84f),
   ) {
     if (category == null) return@AnimatedVisibility
-    val apps = remember(category, installedApps) {
-      installedApps.filter { it.category == category }
+    val apps = remember(category, installedApps, savedOrder) {
+      val inCategory = installedApps.filter { it.category == category }
+      if (savedOrder.isEmpty()) {
+        inCategory
+      } else {
+        val rank = savedOrder.withIndex().associate { it.value to it.index }
+        inCategory.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+      }
     }
     Box(
       modifier =
@@ -427,30 +431,37 @@ fun HubCategoryExpandedOverlay(
           shape = LuminaSquircleShape,
           blurRadius = 28.dp,
         ) {
-          LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
+          val ids = apps.map { it.id }
+          // Long-press an app and drag to reorder; the others slide aside as you go.
+          ReorderableGrid(
+            items = apps,
+            key = { it.id },
+            columns = 3,
+            dragEnabled = true,
+            userScrollEnabled = true,
+            onMove = { from, to -> onMoveApp(category, ids, from, to) },
+            onDragEnd = { onPersistOrder(category) },
+            horizontalSpacing = 16.dp,
+            verticalSpacing = 20.dp,
             modifier = Modifier.fillMaxSize().padding(22.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-          ) {
-            items(apps, key = { it.id }) { app ->
-              val key = "cat_app_${app.id}"
-              Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier =
-                  Modifier
-                    .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
-                    .clickable { onLaunchApp(app) },
-              ) {
-                LuminaSquircleIcon(app = app, size = 60.dp)
-                Text(
-                  text = app.title,
-                  style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
+          ) { app, _ ->
+            val key = "cat_app_${app.id}"
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .onGloballyPositioned { onRecordBounds(key, it.boundsInRoot()) }
+                  .clickable { onLaunchApp(app) },
+            ) {
+              LuminaSquircleIcon(app = app, size = 60.dp)
+              Text(
+                text = app.title,
+                style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
             }
           }
         }
@@ -475,7 +486,7 @@ fun EditModeWidgetWallpaperSheet(
 ) {
   AnimatedVisibility(
     visible = visible,
-    enter = fadeIn() + scaleIn(initialScale = 0.94f),
+    enter = fadeIn(LuminaMotion.fluidFloat()) + scaleIn(initialScale = 0.94f, animationSpec = LuminaMotion.fluidFloat()),
     exit = fadeOut() + scaleOut(targetScale = 0.94f),
   ) {
     val homeAppIds =
@@ -800,13 +811,13 @@ fun EditModeWidgetWallpaperSheet(
                       Icon(Icons.Rounded.Layers, contentDescription = null, tint = Color.White)
                       Column {
                         Text(
-                          text = "Global Top-Edge Shade & Lock",
+                          text = "System Control Center",
                           style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
                         )
                         Text(
                           text =
-                            if (state.edgeOverlayEnabled) "Enabled over all apps"
-                            else "Allow overlay permission to swipe down anywhere",
+                            if (state.edgeOverlayEnabled) "On: pull down top-right over any app"
+                            else "Enable in Accessibility settings",
                           style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.72f)),
                         )
                       }
@@ -1010,19 +1021,13 @@ fun AppContextMenuOverlay(
 ) {
   val morphProgress by animateFloatAsState(
     targetValue = if (app != null) 1f else 0f,
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
+    animationSpec = LuminaMotion.fluid(),
     label = "contextMenuMorph",
   )
 
   val morphBlur by animateDpAsState(
     targetValue = if (app != null) 0.dp else 14.dp,
-    animationSpec = spring(
-      dampingRatio = Spring.DampingRatioLowBouncy,
-      stiffness = Spring.StiffnessMediumLow,
-    ),
+    animationSpec = LuminaMotion.fluid(),
     label = "contextMenuBlur",
   )
 
