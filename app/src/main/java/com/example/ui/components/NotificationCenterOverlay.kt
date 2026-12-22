@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
@@ -72,6 +75,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -170,12 +174,14 @@ fun UnifiedShadeOverlay(
   val scope = rememberCoroutineScope()
 
   CompositionLocalProvider(LocalLuminaBackdrop provides glassBackdrop) {
-    Box(
+    BoxWithConstraints(
       modifier =
         modifier
           .fillMaxSize()
           .testTag("unified_shade_overlay"),
     ) {
+      val isWideLayout = maxWidth >= 560.dp
+
       Box(
         modifier =
           Modifier
@@ -207,8 +213,209 @@ fun UnifiedShadeOverlay(
             ),
       )
 
-      Column(
-        modifier =
+      val shadeInnerContent: @Composable (Modifier) -> Unit = { colModifier ->
+        Column(
+          modifier = colModifier,
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          // Compact Shade Status Bar: live Time on left, Battery percentage & charging state on right
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = state.currentTimeText,
+              style = MaterialTheme.typography.titleSmall.tabular().copy(
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+              ),
+              modifier = Modifier.testTag("shade_header_time"),
+            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier.testTag("shade_header_battery"),
+            ) {
+              Icon(
+                imageVector =
+                  if (state.isBatteryCharging) Icons.Rounded.BatteryChargingFull
+                  else Icons.Rounded.BatteryStd,
+                contentDescription = "Battery",
+                tint = if (state.isBatteryCharging) LuminaEmerald else Color.White,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = "${state.batteryPercent}%",
+                style = MaterialTheme.typography.labelMedium.tabular().copy(
+                  color = Color.White,
+                  fontWeight = FontWeight.SemiBold,
+                ),
+              )
+            }
+          }
+
+          // Two-screen switcher pill: Controls (left screen) | Notifications (right screen)
+          LiquidGlassSurface(
+            modifier =
+              Modifier
+                .align(Alignment.CenterHorizontally)
+                .testTag("unified_shade_tabs"),
+            shape = RoundedCornerShape(50),
+            blurRadius = 22.dp,
+          ) {
+            Row(
+              modifier = Modifier.padding(4.dp),
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              ShadePageTab(
+                label = "Controls",
+                badgeCount = 0,
+                selected = pagerState.currentPage == 0,
+                onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                modifier = Modifier.testTag("unified_shade_tab_controls"),
+              )
+              ShadePageTab(
+                label = "Notifications",
+                badgeCount = state.notifications.size,
+                selected = pagerState.currentPage == 1,
+                onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
+                modifier = Modifier.testTag("unified_shade_tab_notifications"),
+              )
+            }
+          }
+
+          HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+          ) { page ->
+            if (page == 0) {
+              Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter,
+              ) {
+                QuickControlContent(
+                  state = state,
+                  onOpenAirplaneSettings = onOpenAirplaneSettings,
+                  onOpenCellularSettings = onOpenCellularSettings,
+                  onOpenWifiSettings = onOpenWifiSettings,
+                  onOpenBluetoothSettings = onOpenBluetoothSettings,
+                  onTogglePlayPause = onTogglePlayPause,
+                  onSkipNext = onSkipNext,
+                  onSkipPrev = onSkipPrev,
+                  onBrightnessChange = onBrightnessChange,
+                  onVolumeChange = onVolumeChange,
+                  onToggleFlashlight = onToggleFlashlight,
+                  onLaunchTimer = onLaunchTimer,
+                  onLaunchCalculator = onLaunchCalculator,
+                  onToggleScreenRecord = onToggleScreenRecord,
+                  onToggleDoNotDisturb = onToggleDoNotDisturb,
+                  onOpenHotspotSettings = onOpenHotspotSettings,
+                  onOpenCastSettings = onOpenCastSettings,
+                  onOpenQuickShare = onOpenQuickShare,
+                  onOpenDrivingMode = onOpenDrivingMode,
+                  onOpenBatterySaver = onOpenBatterySaver,
+                  onOpenSystemSettings = onOpenSystemSettings,
+                  onToggleTheme = onToggleTheme,
+                  onToggleEdgeOverlay = onToggleEdgeOverlay,
+                  onRequestDefaultHome = onRequestDefaultHome,
+                  onRequestMediaAccess = onRequestMediaAccess,
+                  modifier = Modifier.fillMaxSize(),
+                )
+              }
+            } else {
+              NotificationCenterContent(
+                state = state,
+                onOpenNotification = onOpenNotification,
+                onTriggerAction = onTriggerAction,
+                onDismissNotification = onDismissNotification,
+                onClearAll = onClearAll,
+                onRequestNotificationAccess = onRequestMediaAccess,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
+          }
+
+          // Bottom pull-up handle to close from anywhere inside either scrollable page
+          Box(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("unified_shade_close_handle")
+                .pointerInput(Unit) {
+                  var dragUp = 0f
+                  detectVerticalDragGestures(
+                    onDragStart = { dragUp = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                      change.consume()
+                      dragUp += dragAmount
+                    },
+                    onDragEnd = {
+                      if (dragUp < -36f) onDismiss()
+                    },
+                  )
+                }
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = null,
+                  onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+          ) {
+            Box(
+              modifier =
+                Modifier
+                  .width(52.dp)
+                  .height(5.dp)
+                  .clip(RoundedCornerShape(50))
+                  .background(Color.White.copy(alpha = 0.62f)),
+            )
+          }
+        }
+      }
+
+      if (isWideLayout) {
+        val popoverWidth = (maxWidth - 32.dp).coerceAtMost(430.dp)
+        val popoverHeight = (maxHeight - statusTop - navBottom - 20.dp).coerceIn(420.dp, 680.dp)
+        val targetCenterX = maxWidth * state.shadeAnchorXFraction.coerceIn(0f, 1f)
+        val maxStartPad = (maxWidth - popoverWidth - 16.dp).coerceAtLeast(16.dp)
+        val startPad = (targetCenterX - popoverWidth / 2f).coerceIn(16.dp, maxStartPad)
+        val anchorOriginX = state.shadeAnchorXFraction.coerceIn(0.10f, 0.90f)
+
+        LiquidGlassSurface(
+          modifier =
+            Modifier
+              .padding(top = statusTop + 8.dp, start = startPad, bottom = navBottom + 8.dp)
+              .width(popoverWidth)
+              .height(popoverHeight)
+              .align(Alignment.TopStart)
+              .testTag("unified_shade_popover")
+              .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+              )
+              .graphicsLayer {
+                val p = progressFn().coerceIn(0f, 1f)
+                alpha = p
+                translationY = (1f - p) * -72f
+                scaleX = 0.88f + 0.12f * p
+                scaleY = 0.88f + 0.12f * p
+                transformOrigin = TransformOrigin(anchorOriginX, 0f)
+              },
+          shape = LuminaSquircleShape,
+          blurRadius = 30.dp,
+        ) {
+          shadeInnerContent(Modifier.fillMaxSize().padding(14.dp))
+        }
+      } else {
+        shadeInnerContent(
           Modifier
             .fillMaxSize()
             .widthIn(max = 580.dp)
@@ -226,127 +433,7 @@ fun UnifiedShadeOverlay(
               scaleX = 0.94f + 0.06f * p
               scaleY = 0.94f + 0.06f * p
             },
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        // Two-screen switcher pill: Controls (left screen) | Notifications (right screen)
-        LiquidGlassSurface(
-          modifier =
-            Modifier
-              .align(Alignment.CenterHorizontally)
-              .testTag("unified_shade_tabs"),
-          shape = RoundedCornerShape(50),
-          blurRadius = 22.dp,
-        ) {
-          Row(
-            modifier = Modifier.padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            ShadePageTab(
-              label = "Controls",
-              badgeCount = 0,
-              selected = pagerState.currentPage == 0,
-              onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
-              modifier = Modifier.testTag("unified_shade_tab_controls"),
-            )
-            ShadePageTab(
-              label = "Notifications",
-              badgeCount = state.notifications.size,
-              selected = pagerState.currentPage == 1,
-              onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
-              modifier = Modifier.testTag("unified_shade_tab_notifications"),
-            )
-          }
-        }
-
-        HorizontalPager(
-          state = pagerState,
-          beyondViewportPageCount = 1,
-          modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) { page ->
-          if (page == 0) {
-            Box(
-              modifier = Modifier.fillMaxSize(),
-              contentAlignment = Alignment.TopCenter,
-            ) {
-              QuickControlContent(
-                state = state,
-                onOpenAirplaneSettings = onOpenAirplaneSettings,
-                onOpenCellularSettings = onOpenCellularSettings,
-                onOpenWifiSettings = onOpenWifiSettings,
-                onOpenBluetoothSettings = onOpenBluetoothSettings,
-                onTogglePlayPause = onTogglePlayPause,
-                onSkipNext = onSkipNext,
-                onSkipPrev = onSkipPrev,
-                onBrightnessChange = onBrightnessChange,
-                onVolumeChange = onVolumeChange,
-                onToggleFlashlight = onToggleFlashlight,
-                onLaunchTimer = onLaunchTimer,
-                onLaunchCalculator = onLaunchCalculator,
-                onToggleScreenRecord = onToggleScreenRecord,
-                onToggleDoNotDisturb = onToggleDoNotDisturb,
-                onOpenHotspotSettings = onOpenHotspotSettings,
-                onOpenCastSettings = onOpenCastSettings,
-                onOpenQuickShare = onOpenQuickShare,
-                onOpenDrivingMode = onOpenDrivingMode,
-                onOpenBatterySaver = onOpenBatterySaver,
-                onOpenSystemSettings = onOpenSystemSettings,
-                onToggleTheme = onToggleTheme,
-                onToggleEdgeOverlay = onToggleEdgeOverlay,
-                onRequestDefaultHome = onRequestDefaultHome,
-                onRequestMediaAccess = onRequestMediaAccess,
-                modifier = Modifier.fillMaxSize(),
-              )
-            }
-          } else {
-            NotificationCenterContent(
-              state = state,
-              onOpenNotification = onOpenNotification,
-              onTriggerAction = onTriggerAction,
-              onDismissNotification = onDismissNotification,
-              onClearAll = onClearAll,
-              onRequestNotificationAccess = onRequestMediaAccess,
-              modifier = Modifier.fillMaxSize(),
-            )
-          }
-        }
-
-        // Bottom pull-up handle to close from anywhere inside either scrollable page
-        Box(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .height(48.dp)
-              .testTag("unified_shade_close_handle")
-              .pointerInput(Unit) {
-                var dragUp = 0f
-                detectVerticalDragGestures(
-                  onDragStart = { dragUp = 0f },
-                  onVerticalDrag = { change, dragAmount ->
-                    change.consume()
-                    dragUp += dragAmount
-                  },
-                  onDragEnd = {
-                    if (dragUp < -36f) onDismiss()
-                  },
-                )
-              }
-              .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-              ),
-          contentAlignment = Alignment.Center,
-        ) {
-          Box(
-            modifier =
-              Modifier
-                .width(52.dp)
-                .height(5.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.62f)),
-          )
-        }
+        )
       }
     }
   }

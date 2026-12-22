@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -115,10 +116,12 @@ fun SpotlightSearchOverlay(
           onClick = onDismiss,
         )
         .padding(top = 64.dp, start = 18.dp, end = 18.dp, bottom = 36.dp),
+    contentAlignment = Alignment.TopCenter,
   ) {
     Column(
       modifier =
         Modifier
+          .widthIn(max = 580.dp)
           .fillMaxSize()
           .graphicsLayer {
             scaleX = scale

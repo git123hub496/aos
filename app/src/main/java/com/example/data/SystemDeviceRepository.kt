@@ -62,20 +62,27 @@ import androidx.compose.ui.geometry.Rect as ComposeRect
 import com.example.ui.glass.WallpaperPreset
 import androidx.core.content.ContextCompat
 import com.example.model.AppCategory
+import com.example.model.BluetoothStatusInfo
 import com.example.model.CalendarAgendaSnapshot
 import com.example.model.CalendarDayScope
 import com.example.model.CalendarEvent
 import com.example.model.CustomWallpaperEntry
+import com.example.model.FolderData
+import com.example.model.HardwareButtonEdge
+import com.example.model.HardwareButtonProfile
 import com.example.model.IconSizePreset
 import com.example.model.IconStyleMode
 import com.example.model.IconTintOption
 import com.example.model.InstalledApp
 import com.example.model.WeatherTelemetry
+import com.example.model.WidgetSpan
 import com.example.model.WidgetType
+import com.example.model.WifiStatusInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -107,7 +114,16 @@ object SystemDeviceRepository {
   private const val WALLPAPER_GALLERY_DIR = "wallpapers"
   private const val KEY_DEVICE_WALLPAPER_SYNCED = "device_wallpaper_synced"
   private const val KEY_ORDER_PREFIX = "order_"
+  private const val KEY_SAVED_FOLDERS = "saved_folders_json"
   private const val KEY_WIDGET_SPANS = "widget_spans"
+  private const val KEY_HW_BUTTON_PROFILE = "hw_button_profile"
+  private const val KEY_HW_CUSTOM_VOLUME_Y = "hw_custom_volume_y"
+  private const val KEY_HW_CUSTOM_POWER_Y = "hw_custom_power_y"
+  private const val KEY_HW_VOLUME_EDGE = "hw_volume_edge"
+  private const val KEY_HW_POWER_EDGE = "hw_power_edge"
+  private const val KEY_CUSTOM_BACK_GESTURE = "custom_back_gesture_enabled"
+
+  @Volatile private var lastProgrammaticVolumeWriteMs: Long = 0L
 
   private val essentialKeywords =
     listOf(
@@ -223,6 +239,10 @@ object SystemDeviceRepository {
 
   // ---- Persisted ordering (home pages, widgets, App Library categories) ----
 
+  fun hasSavedOrder(context: Context, name: String): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .contains(KEY_ORDER_PREFIX + name)
+
   fun saveOrder(context: Context, name: String, ids: List<String>) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
@@ -236,6 +256,50 @@ object SystemDeviceRepository {
       ?.split("\u001F")
       ?.filter { it.isNotEmpty() }
       .orEmpty()
+
+  fun saveFolders(context: Context, folders: List<FolderData>) {
+    val arr = JSONArray()
+    folders.forEach { folder ->
+      val appArr = JSONArray()
+      folder.apps.forEach { appArr.put(it.id) }
+      arr.put(
+        JSONObject().apply {
+          put("id", folder.id)
+          put("title", folder.title)
+          put("apps", appArr)
+        },
+      )
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_SAVED_FOLDERS, arr.toString())
+      .apply()
+  }
+
+  fun loadSavedFolders(context: Context, installedApps: List<InstalledApp>): List<FolderData> {
+    val raw =
+      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(KEY_SAVED_FOLDERS, null) ?: return emptyList()
+    val byId = installedApps.associateBy { it.id }
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.getJSONObject(i)
+          val id = obj.optString("id", "").ifEmpty { continue }
+          val title = obj.optString("title", "Folder")
+          val appsJson = obj.optJSONArray("apps") ?: JSONArray()
+          val folderApps =
+            buildList {
+              for (j in 0 until appsJson.length()) {
+                byId[appsJson.optString(j)]?.let { add(it) }
+              }
+            }
+          add(FolderData(id = id, title = title, apps = folderApps))
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
 
   // ---- Widget size (span) overrides ----
 
@@ -254,6 +318,187 @@ object SystemDeviceRepository {
       val parts = entry.split(':')
       if (parts.size == 2) parts[1].toIntOrNull()?.let { span -> parts[0] to span } else null
     }.toMap()
+  }
+
+  fun saveWidgetSizes(context: Context, sizes: Map<String, WidgetSpan>) {
+    val encoded =
+      sizes.mapValues { (_, s) ->
+        (s.cols.coerceIn(1, 8) * 100) + s.rows.coerceIn(1, 3)
+      }
+    saveWidgetSpans(context, encoded)
+  }
+
+  fun readWidgetSizes(context: Context): Map<String, WidgetSpan> =
+    readWidgetSpans(context).mapValues { (key, packed) ->
+      if (packed >= 100) {
+        WidgetSpan(
+          cols = (packed / 100).coerceIn(1, 8),
+          rows = (packed % 100).coerceIn(1, 3),
+        )
+      } else {
+        val defaultRows =
+          if (key == "w_MUSIC") 1 else 2
+        WidgetSpan(cols = packed.coerceIn(1, 8), rows = defaultRows)
+      }
+    }
+
+  // ---- Hardware button placement & multi-stream volume helpers ----
+
+  fun detectDefaultHardwareButtonProfile(): HardwareButtonProfile {
+    val mfg = (Build.MANUFACTURER ?: "").lowercase(Locale.US)
+    val brand = (Build.BRAND ?: "").lowercase(Locale.US)
+    val model = (Build.MODEL ?: "").lowercase(Locale.US)
+    val combined = "$mfg $brand $model"
+    return when {
+      combined.contains("google") || combined.contains("pixel") -> HardwareButtonProfile.POWER_ABOVE_VOLUME
+      combined.contains("oneplus") ||
+        combined.contains("oppo") ||
+        combined.contains("realme") ||
+        combined.contains("nothing") -> HardwareButtonProfile.LEFT_VOLUME_RIGHT_POWER
+      else -> HardwareButtonProfile.VOLUME_ABOVE_POWER
+    }
+  }
+
+  fun readHardwareButtonProfile(context: Context): HardwareButtonProfile {
+    val raw =
+      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(KEY_HW_BUTTON_PROFILE, null)
+    return HardwareButtonProfile.entries.firstOrNull { it.name == raw }
+      ?: detectDefaultHardwareButtonProfile()
+  }
+
+  fun saveHardwareButtonProfile(context: Context, profile: HardwareButtonProfile) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_HW_BUTTON_PROFILE, profile.name)
+      .putString(KEY_HW_VOLUME_EDGE, profile.volumeEdge.name)
+      .putString(KEY_HW_POWER_EDGE, profile.powerEdge.name)
+      .putFloat(KEY_HW_CUSTOM_VOLUME_Y, profile.volumeCenterFraction)
+      .putFloat(KEY_HW_CUSTOM_POWER_Y, profile.powerCenterFraction)
+      .apply()
+  }
+
+  fun readVolumeButtonEdge(context: Context): HardwareButtonEdge {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_HW_VOLUME_EDGE, null)
+    return HardwareButtonEdge.entries.firstOrNull { it.name == raw }
+      ?: readHardwareButtonProfile(context).volumeEdge
+  }
+
+  fun readPowerButtonEdge(context: Context): HardwareButtonEdge {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_HW_POWER_EDGE, null)
+    return HardwareButtonEdge.entries.firstOrNull { it.name == raw }
+      ?: readHardwareButtonProfile(context).powerEdge
+  }
+
+  fun saveHardwareButtonEdges(
+    context: Context,
+    volumeEdge: HardwareButtonEdge,
+    powerEdge: HardwareButtonEdge,
+  ) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_HW_VOLUME_EDGE, volumeEdge.name)
+      .putString(KEY_HW_POWER_EDGE, powerEdge.name)
+      .apply()
+  }
+
+  fun readVolumeButtonYFraction(context: Context): Float {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val profile = readHardwareButtonProfile(context)
+    return prefs.getFloat(KEY_HW_CUSTOM_VOLUME_Y, profile.volumeCenterFraction).coerceIn(0.10f, 0.88f)
+  }
+
+  fun readPowerButtonYFraction(context: Context): Float {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val profile = readHardwareButtonProfile(context)
+    return prefs.getFloat(KEY_HW_CUSTOM_POWER_Y, profile.powerCenterFraction).coerceIn(0.10f, 0.88f)
+  }
+
+  fun saveHardwareButtonYFractions(context: Context, volumeY: Float, powerY: Float) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putFloat(KEY_HW_CUSTOM_VOLUME_Y, volumeY.coerceIn(0.10f, 0.88f))
+      .putFloat(KEY_HW_CUSTOM_POWER_Y, powerY.coerceIn(0.10f, 0.88f))
+      .apply()
+  }
+
+  fun readCustomBackGestureEnabled(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_CUSTOM_BACK_GESTURE, true)
+
+  fun saveCustomBackGestureEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_CUSTOM_BACK_GESTURE, enabled)
+      .apply()
+  }
+
+  fun hasPhysicalVolumeHardwareKeys(): Boolean {
+    return runCatching {
+      android.view.KeyCharacterMap.deviceHasKey(KeyEvent.KEYCODE_VOLUME_UP) ||
+        android.view.KeyCharacterMap.deviceHasKey(KeyEvent.KEYCODE_VOLUME_DOWN)
+    }.getOrDefault(true)
+  }
+
+  fun markProgrammaticVolumeWrite() {
+    lastProgrammaticVolumeWriteMs = System.currentTimeMillis()
+  }
+
+  fun isRecentProgrammaticVolumeWrite(windowMs: Long = 450L): Boolean =
+    (System.currentTimeMillis() - lastProgrammaticVolumeWriteMs) in 0L until windowMs
+
+  fun getActiveVolumeStream(context: Context): Int {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return AudioManager.STREAM_MUSIC
+    return when (audio.mode) {
+      AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION -> AudioManager.STREAM_VOICE_CALL
+      AudioManager.MODE_RINGTONE -> AudioManager.STREAM_RING
+      else -> AudioManager.STREAM_MUSIC
+    }
+  }
+
+  fun getStreamVolumeNormalized(context: Context, streamType: Int): Float {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0.7f
+    val max = audio.getStreamMaxVolume(streamType).coerceAtLeast(1)
+    val cur = audio.getStreamVolume(streamType)
+    return (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+  }
+
+  fun setStreamVolumeNormalized(context: Context, streamType: Int, normalized: Float) {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+    val max = audio.getStreamMaxVolume(streamType).coerceAtLeast(1)
+    val target = (normalized.coerceIn(0f, 1f) * max).roundToInt().coerceIn(0, max)
+    markProgrammaticVolumeWrite()
+    runCatching { audio.setStreamVolume(streamType, target, 0) }
+  }
+
+  fun stepStreamVolume(context: Context, streamType: Int, delta: Int): Float {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0.65f
+    val max = audio.getStreamMaxVolume(streamType).coerceAtLeast(1)
+    val cur = audio.getStreamVolume(streamType)
+    val target = (cur + delta).coerceIn(0, max)
+    val direction =
+      when {
+        delta > 0 -> AudioManager.ADJUST_RAISE
+        delta < 0 -> AudioManager.ADJUST_LOWER
+        else -> AudioManager.ADJUST_SAME
+      }
+    markProgrammaticVolumeWrite()
+    runCatching { audio.adjustStreamVolume(streamType, direction, 0) }
+    if (audio.getStreamVolume(streamType) == cur && target != cur) {
+      runCatching { audio.setStreamVolume(streamType, target, 0) }
+    }
+    return getStreamVolumeNormalized(context, streamType)
+  }
+
+  fun openEmergencyDialer(context: Context): Boolean {
+    val candidates =
+      listOf(
+        Intent("com.android.phone.EmergencyDialer.DIAL"),
+        Intent(Intent.ACTION_DIAL),
+      )
+    return launchFirstResolvable(context, candidates)
   }
 
   // ---- Device wallpaper ----
@@ -683,6 +928,7 @@ object SystemDeviceRepository {
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
     val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     val target = (normalized.coerceIn(0f, 1f) * max).roundToInt().coerceIn(0, max)
+    markProgrammaticVolumeWrite()
     runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
   }
 
@@ -760,6 +1006,128 @@ object SystemDeviceRepository {
       if (!granted) return false
     }
     return runCatching { adapter.isEnabled }.getOrDefault(false)
+  }
+
+  @SuppressLint("MissingPermission", "Deprecation")
+  fun getWifiStatusInfo(context: Context): WifiStatusInfo {
+    val enabled = isWifiConnectedOrEnabled(context)
+    if (!enabled) {
+      return WifiStatusInfo(
+        enabled = false,
+        connected = false,
+        ssid = null,
+        detail = "Wi-Fi is turned off",
+      )
+    }
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val activeNet = cm?.activeNetwork
+    val activeCaps = activeNet?.let { cm.getNetworkCapabilities(it) }
+    val isWifiConnected = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+
+    var rawSsid: String? = null
+    var freqMhz = 0
+    var linkMbps = 0
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val info = activeCaps?.transportInfo as? android.net.wifi.WifiInfo
+      if (info != null) {
+        rawSsid = info.ssid
+        freqMhz = info.frequency
+        linkMbps = info.linkSpeed
+      }
+    }
+    if (rawSsid.isNullOrBlank() || rawSsid == "<unknown ssid>") {
+      val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      val legacyInfo = runCatching { wm?.connectionInfo }.getOrNull()
+      if (legacyInfo != null) {
+        rawSsid = legacyInfo.ssid
+        if (freqMhz <= 0) freqMhz = legacyInfo.frequency
+        if (linkMbps <= 0) linkMbps = legacyInfo.linkSpeed
+      }
+    }
+    val cleanedSsid =
+      rawSsid
+        ?.trim()
+        ?.removeSurrounding("\"")
+        ?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" && !it.equals("0x", ignoreCase = true) }
+
+    val bandText =
+      when {
+        freqMhz >= 5925 -> "6 GHz"
+        freqMhz >= 4900 -> "5 GHz"
+        freqMhz >= 2400 -> "2.4 GHz"
+        else -> null
+      }
+    val detailParts =
+      buildList {
+        if (isWifiConnected || cleanedSsid != null) {
+          add("Connected")
+          if (bandText != null) add(bandText)
+          if (linkMbps > 0) add("$linkMbps Mbps")
+          if (cleanedSsid == null && !hasLocationPermission(context)) {
+            add("Allow Location for name")
+          }
+        } else {
+          add("Not connected to a network")
+        }
+      }
+    return WifiStatusInfo(
+      enabled = true,
+      connected = isWifiConnected || cleanedSsid != null,
+      ssid = cleanedSsid,
+      detail = detailParts.joinToString(" • "),
+    )
+  }
+
+  @SuppressLint("MissingPermission")
+  fun getBluetoothStatusInfo(context: Context): BluetoothStatusInfo {
+    val hasPermission =
+      Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+          PackageManager.PERMISSION_GRANTED
+    if (!hasPermission) {
+      return BluetoothStatusInfo(
+        enabled = false,
+        hasPermission = false,
+      )
+    }
+    val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    val adapter = bm?.adapter
+    val enabled = runCatching { adapter?.isEnabled == true }.getOrDefault(false)
+    if (!enabled) {
+      return BluetoothStatusInfo(
+        enabled = false,
+        hasPermission = true,
+      )
+    }
+    val connected = mutableListOf<String>()
+    val paired = mutableListOf<String>()
+    runCatching {
+      bm?.getConnectedDevices(android.bluetooth.BluetoothProfile.GATT)?.forEach { dev ->
+        val n = dev.name?.trim()
+        if (!n.isNullOrEmpty() && n !in connected) connected.add(n)
+      }
+    }
+    runCatching {
+      adapter?.bondedDevices?.forEach { dev ->
+        val name = dev.name?.trim().orEmpty()
+        if (name.isEmpty()) return@forEach
+        val isDevConnected =
+          runCatching {
+            dev.javaClass.getMethod("isConnected").invoke(dev) as? Boolean == true
+          }.getOrDefault(false)
+        if (isDevConnected) {
+          if (name !in connected) connected.add(name)
+        } else if (name !in paired) {
+          paired.add(name)
+        }
+      }
+    }
+    return BluetoothStatusInfo(
+      enabled = true,
+      hasPermission = true,
+      connectedDevices = connected,
+      pairedDevices = paired.take(4),
+    )
   }
 
   fun openWifiPanelOrSettings(context: Context) {

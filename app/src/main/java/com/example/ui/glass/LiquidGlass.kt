@@ -278,6 +278,16 @@ fun Modifier.recordBackdrop(layer: GraphicsLayer): Modifier =
     drawLayer(layer)
   }
 
+/**
+ * Records this node into [layer] without drawing it to the window canvas, so floating system
+ * overlays (volume card, back pill) can blur the background image while leaving the rest of the
+ * screen completely transparent to underlying apps.
+ */
+fun Modifier.recordBackdropHidden(layer: GraphicsLayer): Modifier =
+  drawWithContent {
+    layer.record { this@drawWithContent.drawContent() }
+  }
+
 @Composable
 fun WallpaperArtCanvas(
   preset: WallpaperPreset,
@@ -400,6 +410,7 @@ fun Modifier.liquidGlass(
   refractionStrength: Float = 14f,
   interactivePress: Boolean = true,
   showBackdrop: Boolean = true,
+  uniformBlur: Boolean = false,
 ): Modifier = composed {
   val tokens = LocalLuminaTokens.current
   val density = LocalDensity.current
@@ -503,7 +514,7 @@ fun Modifier.liquidGlass(
       ) {
         val blurK = backdrop.blurScale().coerceIn(0f, 1f)
         val outerPx = (baseBlurPx * blurK).coerceAtLeast(0.01f)
-        val innerPx = (baseBlurPx * 0.22f * blurK).coerceAtLeast(0.01f)
+        val innerPx = (baseBlurPx * (if (uniformBlur) 0.72f else 0.22f) * blurK).coerceAtLeast(0.01f)
         val isz = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1))
         val corner = min(min(w, h) * 0.24f, appCornerPx)
 
@@ -511,7 +522,7 @@ fun Modifier.liquidGlass(
         heavyLayer.record(size = isz) {
           translate(-originInRoot.x, -originInRoot.y) { drawLayer(source) }
         }
-        // Light layer: same pixels, barely blurred, masked to the interior with a soft feather.
+        // Light layer: same pixels, softly blurred in center unless uniformBlur is requested.
         lightLayer.compositingStrategy = CompositingStrategy.Offscreen
         lightLayer.record(size = isz) {
           translate(-originInRoot.x, -originInRoot.y) { drawLayer(source) }
@@ -567,6 +578,10 @@ fun Modifier.liquidGlass(
 
         drawLayer(heavyLayer)
         drawLayer(lightLayer)
+      } else if (baseBlurPx > 0.5f) {
+        val frostBase =
+          if (tokens.isMidnight) Color(0x9C111827) else Color(0x88182232)
+        drawRect(color = frostBase)
       }
 
       // ---- 2. Explicit state colour only (no default tint) ----
@@ -681,6 +696,7 @@ fun LiquidGlassSurface(
   interactivePress: Boolean = true,
   contentAlignment: Alignment = Alignment.Center,
   showBackdrop: Boolean = true,
+  uniformBlur: Boolean = false,
   content: @Composable BoxScope.() -> Unit,
 ) {
   Box(
@@ -694,6 +710,7 @@ fun LiquidGlassSurface(
         refractionStrength = refractionStrength,
         interactivePress = interactivePress,
         showBackdrop = showBackdrop,
+        uniformBlur = uniformBlur,
       ),
     contentAlignment = contentAlignment,
     content = content,

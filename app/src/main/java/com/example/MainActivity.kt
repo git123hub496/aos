@@ -3,14 +3,21 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.appwidget.AppWidgetProviderInfo
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,13 +27,18 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -46,8 +58,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -58,10 +73,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.SystemDeviceRepository
 import com.example.media.MediaMonitor
+import com.example.model.HardwareOverlayMode
 import com.example.model.HomeGridItem
 import com.example.model.InstalledApp
 import com.example.service.AosShadeService
 import com.example.state.LuminaViewModel
+import com.example.ui.components.BackGesturePillOverlay
+import com.example.ui.components.HardwareButtonOverlay
 import com.example.ui.components.HeadsUpBannerHost
 import com.example.ui.components.LuminaStatusBar
 import com.example.ui.components.UnifiedShadeOverlay
@@ -83,9 +101,13 @@ import com.example.ui.overlays.SpotlightSearchOverlay
 import com.example.ui.theme.LuminaMotion
 import com.example.ui.theme.LuminaTheme
 import com.example.widgets.LauncherWidgetHostManager
+import kotlin.math.abs
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
 
 class MainActivity : ComponentActivity() {
+
+  private var attachedViewModel: LuminaViewModel? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -106,8 +128,35 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       val luminaViewModel: LuminaViewModel = viewModel()
+      attachedViewModel = luminaViewModel
       LuminaOsRoot(viewModel = luminaViewModel)
     }
+  }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    val vm = attachedViewModel
+    if (vm != null) {
+      val code = event.keyCode
+      if (
+        code == KeyEvent.KEYCODE_VOLUME_UP ||
+        code == KeyEvent.KEYCODE_VOLUME_DOWN ||
+        code == KeyEvent.KEYCODE_VOLUME_MUTE
+      ) {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+          if (code == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            vm.showHardwareVolumeOverlay(this)
+          } else {
+            vm.startHardwareVolumeHold(this, isUp = code == KeyEvent.KEYCODE_VOLUME_UP)
+          }
+          return true
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+          vm.stopHardwareVolumeHold()
+          return true
+        }
+      }
+    }
+    return super.dispatchKeyEvent(event)
   }
 }
 
@@ -245,13 +294,35 @@ fun LuminaOsRoot(
           viewModel.loadInstalledApps(context)
           viewModel.onReturnedHome()
         }
+        Lifecycle.Event.ON_PAUSE -> viewModel.stopHardwareVolumeHold()
         Lifecycle.Event.ON_STOP -> widgetHostManager.stopListening()
         else -> Unit
+      }
+    }
+    val volumeReceiver =
+      object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+          if (intent?.action != "android.media.VOLUME_CHANGED_ACTION") return
+          if (AosShadeService.instance != null) return
+          val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", AudioManager.STREAM_MUSIC)
+          val nextVal = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", 0)
+          val prevVal = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", nextVal)
+          viewModel.onExternalVolumeChanged(context, stream, nextVal, prevVal)
+        }
+      }
+    runCatching {
+      val volFilter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.registerReceiver(volumeReceiver, volFilter, Context.RECEIVER_EXPORTED)
+      } else {
+        @Suppress("DEPRECATION")
+        context.registerReceiver(volumeReceiver, volFilter)
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
+      runCatching { context.unregisterReceiver(volumeReceiver) }
       SystemDeviceRepository.unregisterTorchCallback(context, torchCb)
     }
   }
@@ -322,6 +393,7 @@ fun LuminaOsRoot(
       state.widgetDrawerOpen ||
       state.wallpaperStudioOpen ||
       state.launcherSettingsOpen ||
+      state.hardwareOverlayMode != HardwareOverlayMode.NONE ||
       shadeProgress > 0.02f
 
   val overlayBlurDp =
@@ -375,7 +447,8 @@ fun LuminaOsRoot(
 
   val wallpaperLayer = rememberGraphicsLayer()
   val sceneLayer = rememberGraphicsLayer()
-  val overlayProgressState = rememberUpdatedState(if (hasForegroundOverlay) 1f else 0f)
+  val overlayProgressState =
+    rememberUpdatedState(if (hasForegroundOverlay || state.backGestureActive) 1f else 0f)
   val overlayBlurScale by animateFloatAsState(
     targetValue = overlayProgressState.value,
     animationSpec = LuminaMotion.fluid(),
@@ -398,14 +471,16 @@ fun LuminaOsRoot(
     viewModel.launchRealApp(context, app, rootView, rect)
   }
 
-  BackHandler(
-    enabled =
-      hasForegroundOverlay ||
-        state.isEditMode ||
-        state.editMenuOpen ||
-        state.iconStyleSheetOpen,
-  ) {
+  val canHandleLauncherBack =
+    hasForegroundOverlay ||
+      state.isEditMode ||
+      state.editMenuOpen ||
+      state.iconStyleSheetOpen ||
+      state.hardwareOverlayMode != HardwareOverlayMode.NONE
+
+  val performLauncherBackAction: () -> Unit = {
     when {
+      state.hardwareOverlayMode != HardwareOverlayMode.NONE -> viewModel.dismissHardwareOverlay()
       state.controlShadeProgress > 0f -> viewModel.setControlShadeProgress(0f)
       state.notificationShadeProgress > 0f -> viewModel.setNotificationShadeProgress(0f)
       state.contextMenuApp != null -> viewModel.dismissAppContextMenu()
@@ -419,6 +494,28 @@ fun LuminaOsRoot(
       state.openHubCategory != null -> viewModel.openHubCategory(null)
       state.isAppSwitcherOpen -> viewModel.closeOverlaysToHome()
       state.isEditMode -> viewModel.setEditMode(false)
+    }
+  }
+
+  BackHandler(enabled = canHandleLauncherBack && !state.customBackGestureEnabled) {
+    performLauncherBackAction()
+  }
+
+  PredictiveBackHandler(enabled = canHandleLauncherBack && state.customBackGestureEnabled) { progress ->
+    val maxH = rootSize.height.toFloat().coerceAtLeast(1f)
+    try {
+      progress.collect { backEvent ->
+        viewModel.updateBackGesture(
+          active = true,
+          isLeftEdge = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT,
+          yFraction = (backEvent.touchY / maxH).coerceIn(0.14f, 0.86f),
+          progress = backEvent.progress,
+        )
+      }
+      performLauncherBackAction()
+      viewModel.clearBackGesture()
+    } catch (_: CancellationException) {
+      viewModel.clearBackGesture()
     }
   }
 
@@ -515,6 +612,9 @@ fun LuminaOsRoot(
               onRemoveItem = { page, id -> viewModel.removeItemFromPage(page, id, context) },
               onMoveGridItem = { page, from, to -> viewModel.moveGridItem(page, from, to) },
               onPersistPageOrder = { page -> viewModel.persistPageOrder(context, page) },
+              onResizeWidget = { itemId, cols, rows ->
+                viewModel.setWidgetSpan(context, widgetHostManager, itemId, cols, rows)
+              },
               onRemoveAndroidWidget = { wid ->
                 viewModel.removeAndroidWidget(context, widgetHostManager, wid)
               },
@@ -536,7 +636,7 @@ fun LuminaOsRoot(
           folder = openFolderData,
           state = state,
           onDismiss = { viewModel.openFolder(null) },
-          onRename = { id, title -> viewModel.renameFolder(id, title) },
+          onRename = { id, title -> viewModel.renameFolder(id, title, context) },
           onLaunchApp = launchWithAnim,
           onRecordBounds = { key, rect -> viewModel.updateIconBounds(key, rect) },
         )
@@ -630,7 +730,7 @@ fun LuminaOsRoot(
               }
             }
           },
-          onRestoreApp = { app -> viewModel.addAppToHome(app) },
+          onRestoreApp = { app -> viewModel.addAppToHome(app, context) },
         )
 
         IconStyleCustomizerOverlay(
@@ -680,6 +780,18 @@ fun LuminaOsRoot(
           onToggleParallax = { viewModel.setWallpaperParallaxEnabled(context, it) },
           onRequestDefaultHome = onRequestDefaultHomeAction,
           onToggleEdgeOverlay = onToggleEdgeOverlayAction,
+          onSelectButtonProfile = { viewModel.setHardwareButtonProfile(context, it) },
+          onSelectButtonEdges = { volEdge, pwrEdge ->
+            viewModel.setHardwareButtonEdges(context, volEdge, pwrEdge)
+          },
+          onButtonPositionsChange = { volY, pwrY ->
+            viewModel.setHardwareButtonYFractions(context, volY, pwrY)
+          },
+          onPreviewVolumeOverlay = {
+            viewModel.setLauncherSettingsOpen(false)
+            viewModel.showHardwareVolumeOverlay(context)
+          },
+          onToggleCustomBackGesture = { viewModel.setCustomBackGestureEnabled(context, it) },
         )
 
         // Layer 3: Spotlight Quick Search
@@ -747,7 +859,8 @@ fun LuminaOsRoot(
           )
 
           LuminaStatusBar(
-            onShadeDragStart = {
+            onShadeDragStart = { anchorXFraction ->
+              viewModel.setShadeAnchorFraction(anchorXFraction)
               viewModel.refreshDeviceControls(context)
               viewModel.setShadeDragging(true)
             },
@@ -757,6 +870,90 @@ fun LuminaOsRoot(
               viewModel.setControlShadeProgress(if (progress > 0.22f) 1f else 0f)
             },
             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+          )
+        }
+
+        // Layer 6: No-tint Liquid Glass Volume Card (in-launcher fallback)
+        if (!state.edgeOverlayEnabled || AosShadeService.instance == null) {
+          HardwareButtonOverlay(
+            state = state,
+            showBackdrop = true,
+            onDismiss = { viewModel.dismissHardwareOverlay() },
+            onVolumeChange = { stream, value ->
+              viewModel.setStreamVolumeFromOverlay(context, stream, value)
+            },
+            onToggleExpand = {
+              viewModel.setHardwareOverlayExpanded(!state.hardwareOverlayExpanded)
+            },
+            onOpenSoundSettings = {
+              SystemDeviceRepository.launchSystemAction(
+                context,
+                Intent(Settings.ACTION_SOUND_SETTINGS),
+              )
+              viewModel.dismissHardwareOverlay()
+            },
+          )
+        }
+
+        // Layer 7: Custom no-tint Glass Back Gesture edge strips & indicator pill (in-launcher fallback)
+        if (state.customBackGestureEnabled && (!state.edgeOverlayEnabled || AosShadeService.instance == null)) {
+          val haptics = LocalHapticFeedback.current
+          val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+          if (canHandleLauncherBack) {
+            listOf(true, false).forEach { isLeft ->
+              Box(
+                modifier =
+                  Modifier
+                    .align(if (isLeft) Alignment.BottomStart else Alignment.BottomEnd)
+                    .padding(bottom = navBottom + 36.dp)
+                    .width(16.dp)
+                    .fillMaxHeight(0.62f)
+                    .pointerInput(isLeft, canHandleLauncherBack) {
+                      var totalDx = 0f
+                      var lastY = size.height / 2f
+                      var didHaptic = false
+                      detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                          totalDx = 0f
+                          lastY = offset.y
+                          didHaptic = false
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                          change.consume()
+                          totalDx += if (isLeft) dragAmount else -dragAmount
+                          lastY = change.position.y
+                          val maxH = size.height.toFloat().coerceAtLeast(1f)
+                          val progress = (totalDx / 160f).coerceIn(0f, 1f)
+                          val yFrac = (0.24f + 0.62f * (lastY / maxH)).coerceIn(0.14f, 0.86f)
+                          if (progress > 0.04f) {
+                            viewModel.updateBackGesture(
+                              active = true,
+                              isLeftEdge = isLeft,
+                              yFraction = yFrac,
+                              progress = progress,
+                            )
+                          }
+                          if (progress >= 0.55f && !didHaptic) {
+                            didHaptic = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                          }
+                        },
+                        onDragEnd = {
+                          if (viewModel.uiState.value.backGestureProgress >= 0.55f) {
+                            performLauncherBackAction()
+                          }
+                          viewModel.clearBackGesture()
+                        },
+                        onDragCancel = { viewModel.clearBackGesture() },
+                      )
+                    },
+              )
+            }
+          }
+
+          BackGesturePillOverlay(
+            state = state,
+            showBackdrop = true,
           )
         }
 

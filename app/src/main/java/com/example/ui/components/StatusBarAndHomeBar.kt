@@ -17,11 +17,12 @@ import androidx.compose.ui.unit.dp
 /**
  * Full-width transparent pull-down zone along the top status bar (in-launcher fallback when
  * [com.example.service.AosShadeService] is off): left, notch center, and right all open the same
- * unified 2-screen Quick Settings + Notifications shade.
+ * unified 2-screen Quick Settings + Notifications shade, anchored horizontally to where the
+ * gesture started on foldables and tablets.
  */
 @Composable
 fun LuminaStatusBar(
-  onShadeDragStart: () -> Unit,
+  onShadeDragStart: (anchorXFraction: Float) -> Unit,
   onShadeDrag: (Float) -> Unit,
   onShadeRelease: (Float) -> Unit,
   modifier: Modifier = Modifier,
@@ -39,9 +40,12 @@ fun LuminaStatusBar(
         .pointerInput(Unit) {
           var accumulatedDrag = 0f
           detectVerticalDragGestures(
-            onDragStart = {
+            onDragStart = { offset ->
               accumulatedDrag = 0f
-              onShadeDragStart()
+              val frac =
+                if (size.width > 0) (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                else 0.5f
+              onShadeDragStart(frac)
             },
             onVerticalDrag = { change, dragAmount ->
               change.consume()

@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import android.media.AudioManager
 import com.example.data.SystemDeviceRepository
 import com.example.media.MediaMonitor
 import com.example.media.NotificationMonitor
@@ -20,9 +21,14 @@ import com.example.model.AddedAndroidWidget
 import com.example.model.AosNotification
 import com.example.model.AosNotificationAction
 import com.example.model.AppCategory
+import com.example.model.BluetoothStatusInfo
 import com.example.model.CalendarAgendaSnapshot
 import com.example.model.CalendarEvent
 import com.example.model.CustomWallpaperEntry
+import com.example.model.HardwareButtonEdge
+import com.example.model.HardwareButtonKind
+import com.example.model.HardwareButtonProfile
+import com.example.model.HardwareOverlayMode
 import com.example.model.HomeGridItem
 import com.example.model.IconSizePreset
 import com.example.model.IconStyleMode
@@ -31,7 +37,9 @@ import com.example.model.InstalledApp
 import com.example.model.RecentAppCard
 import com.example.model.WeatherTelemetry
 import com.example.model.WidgetProviderPreview
+import com.example.model.WidgetSpan
 import com.example.model.WidgetType
+import com.example.model.WifiStatusInfo
 import com.example.service.AosShadeService
 import com.example.ui.glass.WallpaperPreset
 import com.example.ui.icons.IconThemeEngine
@@ -71,6 +79,8 @@ data class LuminaUiState(
   val cellularEnabled: Boolean = true,
   val wifiEnabled: Boolean = true,
   val bluetoothEnabled: Boolean = false,
+  val wifiInfo: WifiStatusInfo = WifiStatusInfo(),
+  val bluetoothInfo: BluetoothStatusInfo = BluetoothStatusInfo(),
   val flashlightOn: Boolean = false,
   val screenRecording: Boolean = false,
   val hotspotEnabled: Boolean = false,
@@ -115,6 +125,8 @@ data class LuminaUiState(
   val launcherSettingsOpen: Boolean = false,
   /** Saved order of home widgets: "w_WEATHER", "w_CALENDAR", "a_<appWidgetId>". */
   val widgetOrder: List<String> = emptyList(),
+  /** Saved 2D grid spans ("w_WEATHER" -> WidgetSpan(cols, rows), "a_4" -> WidgetSpan(cols, rows)). */
+  val widgetSizes: Map<String, WidgetSpan> = emptyMap(),
   /** Saved order of apps inside each App Library category (category name -> app ids). */
   val hubAppOrder: Map<String, List<String>> = emptyMap(),
   /** Id of the app currently being launched (drives the home-screen zoom-out animation). */
@@ -123,6 +135,27 @@ data class LuminaUiState(
   val controlShadeProgress: Float = 0f,
   val notificationShadeProgress: Float = 0f,
   val shadeDragging: Boolean = false,
+  /** Horizontal normalized touch origin (0f..1f) for anchoring the shade on foldables/tablets. */
+  val shadeAnchorXFraction: Float = 0.5f,
+  // Hardware Volume & Power Bezel-Push Overlay
+  val hardwareOverlayMode: HardwareOverlayMode = HardwareOverlayMode.NONE,
+  val hardwareButtonPressed: HardwareButtonKind = HardwareButtonKind.NONE,
+  val hardwareOverlayExpanded: Boolean = false,
+  val hardwareButtonProfile: HardwareButtonProfile = HardwareButtonProfile.POWER_ABOVE_VOLUME,
+  val volumeButtonEdge: HardwareButtonEdge = HardwareButtonEdge.RIGHT,
+  val powerButtonEdge: HardwareButtonEdge = HardwareButtonEdge.RIGHT,
+  val volumeButtonYFraction: Float = 0.46f,
+  val powerButtonYFraction: Float = 0.27f,
+  val ringVolume: Float = 0.70f,
+  val notificationVolume: Float = 0.65f,
+  val alarmVolume: Float = 0.75f,
+  val callVolume: Float = 0.70f,
+  // Custom No-Tint Glass Back Gesture Indicator
+  val customBackGestureEnabled: Boolean = true,
+  val backGestureActive: Boolean = false,
+  val backGestureIsLeftEdge: Boolean = true,
+  val backGestureYFraction: Float = 0.55f,
+  val backGestureProgress: Float = 0f,
   val notifications: List<AosNotification> = emptyList(),
   val activeHeadsUp: AosNotification? = null,
   val spotlightOpen: Boolean = false,
@@ -147,6 +180,10 @@ class LuminaViewModel : ViewModel() {
 
   private var mediaJob: Job? = null
   private var iconStyleJob: Job? = null
+  private var hardwareAutoHideJob: Job? = null
+  private var hardwarePressReleaseJob: Job? = null
+  private var hardwareHoldJob: Job? = null
+  private var hardwareHoldIsUp: Boolean? = null
 
   init {
     refreshClock()
@@ -246,6 +283,13 @@ class LuminaViewModel : ViewModel() {
     val savedShowLabels = SystemDeviceRepository.readShowHomeLabels(context)
     val savedVisibleWidgets = SystemDeviceRepository.readVisibleWidgets(context)
     val savedActiveWallpaperId = SystemDeviceRepository.readActiveCustomWallpaperId(context)
+    val savedWidgetSizes = SystemDeviceRepository.readWidgetSizes(context)
+    val savedHwProfile = SystemDeviceRepository.readHardwareButtonProfile(context)
+    val savedVolEdge = SystemDeviceRepository.readVolumeButtonEdge(context)
+    val savedPowEdge = SystemDeviceRepository.readPowerButtonEdge(context)
+    val savedVolY = SystemDeviceRepository.readVolumeButtonYFraction(context)
+    val savedPowY = SystemDeviceRepository.readPowerButtonYFraction(context)
+    val savedCustomBack = SystemDeviceRepository.readCustomBackGestureEnabled(context)
 
     viewModelScope.launch {
       val customBmp = SystemDeviceRepository.loadSavedCustomWallpaper(context)
@@ -276,6 +320,13 @@ class LuminaViewModel : ViewModel() {
             visibleWidgets = savedVisibleWidgets,
             edgeOverlayEnabled = AosShadeService.isEnabled(context),
             widgetOrder = SystemDeviceRepository.readOrder(context, "widgets"),
+            widgetSizes = savedWidgetSizes,
+            hardwareButtonProfile = savedHwProfile,
+            volumeButtonEdge = savedVolEdge,
+            powerButtonEdge = savedPowEdge,
+            volumeButtonYFraction = savedVolY,
+            powerButtonYFraction = savedPowY,
+            customBackGestureEnabled = savedCustomBack,
           )
         rebuildHomePages(context, updated)
       }
@@ -298,21 +349,29 @@ class LuminaViewModel : ViewModel() {
     refreshDeviceControls(context)
   }
 
-  /** Re-reads settings that another process-local instance (the Control Center) may have changed. */
+  /** Re-reads settings that another process-local instance (the Control Center / Hardware overlay) may have changed. */
   fun reloadSharedSettings(context: Context) {
     val midnight = SystemDeviceRepository.readSavedMidnightMode(context)
     val blurDp = SystemDeviceRepository.readGlassBlurDp(context)
     val plain = SystemDeviceRepository.readPlainSurfaceMode(context)
+    val hwProfile = SystemDeviceRepository.readHardwareButtonProfile(context)
+    val volEdge = SystemDeviceRepository.readVolumeButtonEdge(context)
+    val powEdge = SystemDeviceRepository.readPowerButtonEdge(context)
+    val volY = SystemDeviceRepository.readVolumeButtonYFraction(context)
+    val powY = SystemDeviceRepository.readPowerButtonYFraction(context)
+    val customBack = SystemDeviceRepository.readCustomBackGestureEnabled(context)
     _uiState.update {
-      if (it.isMidnightMode == midnight && it.glassBlurRadiusDp == blurDp && it.isPlainSurfaceMode == plain) {
-        it
-      } else {
-        it.copy(
-          isMidnightMode = midnight,
-          glassBlurRadiusDp = blurDp,
-          isPlainSurfaceMode = plain,
-        )
-      }
+      it.copy(
+        isMidnightMode = midnight,
+        glassBlurRadiusDp = blurDp,
+        isPlainSurfaceMode = plain,
+        hardwareButtonProfile = hwProfile,
+        volumeButtonEdge = volEdge,
+        powerButtonEdge = powEdge,
+        volumeButtonYFraction = volY,
+        powerButtonYFraction = powY,
+        customBackGestureEnabled = customBack,
+      )
     }
   }
 
@@ -336,11 +395,18 @@ class LuminaViewModel : ViewModel() {
   }
 
   fun refreshDeviceControls(context: Context) {
+    refreshClock()
     val volume = SystemDeviceRepository.getMediaVolumeNormalized(context)
+    val ringVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_RING)
+    val notifVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_NOTIFICATION)
+    val alarmVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_ALARM)
+    val callVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_VOICE_CALL)
     val brightness = SystemDeviceRepository.getSystemBrightnessNormalized(context)
-    val wifi = SystemDeviceRepository.isWifiConnectedOrEnabled(context)
+    val wifiInfo = SystemDeviceRepository.getWifiStatusInfo(context)
+    val bluetoothInfo = SystemDeviceRepository.getBluetoothStatusInfo(context)
+    val wifi = wifiInfo.enabled
     val cellular = SystemDeviceRepository.isCellularActive(context)
-    val bt = SystemDeviceRepository.isBluetoothEnabled(context)
+    val bt = bluetoothInfo.enabled
     val airplane = SystemDeviceRepository.isAirplaneModeEnabled(context)
     val hotspot = SystemDeviceRepository.isHotspotEnabled(context)
     val dnd = SystemDeviceRepository.isDoNotDisturbEnabled(context)
@@ -358,10 +424,16 @@ class LuminaViewModel : ViewModel() {
     _uiState.update {
       it.copy(
         volume = volume,
+        ringVolume = ringVol,
+        notificationVolume = notifVol,
+        alarmVolume = alarmVol,
+        callVolume = callVol,
         brightness = brightness,
         wifiEnabled = wifi,
-        cellularEnabled = cellular,
         bluetoothEnabled = bt,
+        wifiInfo = wifiInfo,
+        bluetoothInfo = bluetoothInfo,
+        cellularEnabled = cellular,
         airplaneMode = airplane,
         hotspotEnabled = hotspot,
         doNotDisturbEnabled = dnd,
@@ -396,15 +468,39 @@ class LuminaViewModel : ViewModel() {
 
   private fun rebuildHomePages(context: Context, state: LuminaUiState): LuminaUiState {
     val apps = state.installedApps
-    if (apps.isEmpty() && state.visibleWidgets.isEmpty() && state.addedAndroidWidgets.isEmpty()) {
-      return state
+    val hasSavedLayout = SystemDeviceRepository.hasSavedOrder(context, "page0")
+    if (apps.isEmpty()) {
+      if (hasSavedLayout || (state.visibleWidgets.isEmpty() && state.addedAndroidWidgets.isEmpty())) {
+        return state
+      }
+      val widgetsOnly =
+        buildList<HomeGridItem> {
+          WidgetType.entries.forEach { wt ->
+            if (state.visibleWidgets.contains(wt)) add(HomeGridItem.BuiltInWidgetItem(wt))
+          }
+          state.addedAndroidWidgets.filter { it.pageIndex == 0 }.forEach {
+            add(HomeGridItem.AndroidWidgetItem(it))
+          }
+        }
+      return state.copy(page0Items = widgetsOnly)
     }
-    val essentialPool = apps.filter { it.isEssential }.ifEmpty { apps.take(20) }
-    val dock = essentialPool.take(4)
-    val remainingEssential = essentialPool.drop(4)
 
-    val p0Apps = remainingEssential.take(16).map { HomeGridItem.AppItem(it) }
-    val p1Apps = remainingEssential.drop(16).take(16).map { HomeGridItem.AppItem(it) }
+    val essentialPool = apps.filter { it.isEssential }.ifEmpty { apps.take(20) }
+    val appById = apps.associateBy { it.id }
+    val savedDockIds =
+      if (SystemDeviceRepository.hasSavedOrder(context, "dock")) {
+        SystemDeviceRepository.readOrder(context, "dock")
+      } else {
+        emptyList()
+      }
+    val dock =
+      if (savedDockIds.isNotEmpty()) {
+        savedDockIds.mapNotNull { appById[it] }.ifEmpty { essentialPool.take(4) }
+      } else {
+        essentialPool.take(4).also { initialDock ->
+          SystemDeviceRepository.saveOrder(context, "dock", initialDock.map { it.id })
+        }
+      }
 
     val p0Widgets =
       buildList<HomeGridItem> {
@@ -415,23 +511,60 @@ class LuminaViewModel : ViewModel() {
           add(HomeGridItem.AndroidWidgetItem(it))
         }
       }
-
     val p1Widgets =
       state.addedAndroidWidgets
         .filter { it.pageIndex == 1 }
         .map { HomeGridItem.AndroidWidgetItem(it) }
 
-    // Preserve any user-customized folder renames or extra apps added to pages
-    val existingFolders0 = state.page0Items.filterIsInstance<HomeGridItem.FolderItem>()
-    val existingFolders1 = state.page1Items.filterIsInstance<HomeGridItem.FolderItem>()
+    val savedFolders = SystemDeviceRepository.loadSavedFolders(context, apps)
+    val activeFolders0 =
+      state.page0Items.filterIsInstance<HomeGridItem.FolderItem>().ifEmpty {
+        savedFolders.map { HomeGridItem.FolderItem(it) }
+      }
+    val activeFolders1 = state.page1Items.filterIsInstance<HomeGridItem.FolderItem>()
 
-    val combined0 = (p0Widgets + p0Apps + existingFolders0).distinctBy { it.id }
-    val combined1 = (p1Widgets + p1Apps + existingFolders1).distinctBy { it.id }
+    if (!hasSavedLayout) {
+      val dockIds = dock.map { it.id }.toSet()
+      val remainingEssential = essentialPool.filterNot { it.id in dockIds }
+      val p0Apps = remainingEssential.take(16).map { HomeGridItem.AppItem(it) }
+      val p1Apps = remainingEssential.drop(16).take(16).map { HomeGridItem.AppItem(it) }
+      val combined0 = (p0Widgets + p0Apps + activeFolders0).distinctBy { it.id }
+      val combined1 = (p1Widgets + p1Apps + activeFolders1).distinctBy { it.id }
+      SystemDeviceRepository.saveOrder(context, "page0", combined0.map { it.id })
+      SystemDeviceRepository.saveOrder(context, "page1", combined1.map { it.id })
+      return state.copy(dockApps = dock, page0Items = combined0, page1Items = combined1)
+    }
+
+    val allCatalog = mutableMapOf<String, HomeGridItem>()
+    apps.forEach { app -> allCatalog["app_${app.id}"] = HomeGridItem.AppItem(app) }
+    p0Widgets.forEach { allCatalog[it.id] = it }
+    p1Widgets.forEach { allCatalog[it.id] = it }
+    activeFolders0.forEach { allCatalog[it.id] = it }
+    activeFolders1.forEach { allCatalog[it.id] = it }
+
+    val saved0Ids = SystemDeviceRepository.readOrder(context, "page0")
+    val saved1Ids = SystemDeviceRepository.readOrder(context, "page1")
+    val placedIds = (saved0Ids + saved1Ids).toSet()
+
+    val resolved0 = saved0Ids.mapNotNull { allCatalog[it] }.toMutableList()
+    val resolved1 = saved1Ids.mapNotNull { allCatalog[it] }.toMutableList()
+
+    // Ensure any newly enabled/bound widgets not yet placed in saved0/saved1 show up.
+    p0Widgets.forEach { w ->
+      if (w.id !in placedIds && resolved0.none { it.id == w.id }) {
+        resolved0.add(0, w)
+      }
+    }
+    p1Widgets.forEach { w ->
+      if (w.id !in placedIds && resolved1.none { it.id == w.id }) {
+        resolved1.add(0, w)
+      }
+    }
 
     return state.copy(
       dockApps = dock,
-      page0Items = applySavedOrder(combined0, SystemDeviceRepository.readOrder(context, "page0")),
-      page1Items = applySavedOrder(combined1, SystemDeviceRepository.readOrder(context, "page1")),
+      page0Items = resolved0.distinctBy { it.id },
+      page1Items = resolved1.distinctBy { it.id },
     )
   }
 
@@ -957,6 +1090,322 @@ class LuminaViewModel : ViewModel() {
     _uiState.update { if (it.shadeDragging == dragging) it else it.copy(shadeDragging = dragging) }
   }
 
+  fun setShadeAnchorFraction(fraction: Float) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    _uiState.update {
+      if (it.shadeAnchorXFraction == clamped) it else it.copy(shadeAnchorXFraction = clamped)
+    }
+  }
+
+  // ---- Hardware Volume Rocker & Power Menu Overlay ----
+
+  fun isHardwareVolumeHoldActive(isUp: Boolean): Boolean =
+    hardwareHoldJob?.isActive == true && hardwareHoldIsUp == isUp
+
+  fun startHardwareVolumeHold(context: Context, isUp: Boolean, streamType: Int? = null) {
+    if (hardwareHoldJob?.isActive == true && hardwareHoldIsUp == isUp) return
+    hardwareHoldJob?.cancel()
+    hardwarePressReleaseJob?.cancel()
+    hardwareAutoHideJob?.cancel()
+    hardwareHoldIsUp = isUp
+
+    val resolvedStream = streamType ?: SystemDeviceRepository.getActiveVolumeStream(context)
+    applyVolumeKeyStep(context, isUp = isUp, streamType = resolvedStream, autoReleaseButton = false)
+
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val maxSteps = audio?.getStreamMaxVolume(resolvedStream)?.coerceAtLeast(1) ?: 15
+    val repeatIntervalMs =
+      when {
+        maxSteps >= 30 -> 50L
+        maxSteps >= 20 -> 75L
+        else -> 95L
+      }
+    val maxRepeats = (maxSteps + 5).coerceIn(20, 120)
+
+    hardwareHoldJob =
+      viewModelScope.launch {
+        delay(300L)
+        repeat(maxRepeats) {
+          applyVolumeKeyStep(
+            context = context,
+            isUp = isUp,
+            streamType = resolvedStream,
+            autoReleaseButton = false,
+          )
+          delay(repeatIntervalMs)
+        }
+        hardwareHoldIsUp = null
+        releaseHardwareButtonPress()
+        scheduleHardwareOverlayAutoHide()
+      }
+  }
+
+  fun stopHardwareVolumeHold() {
+    val wasActive = hardwareHoldJob?.isActive == true
+    hardwareHoldJob?.cancel()
+    hardwareHoldJob = null
+    hardwareHoldIsUp = null
+    releaseHardwareButtonPress()
+    if (wasActive || _uiState.value.hardwareOverlayMode == HardwareOverlayMode.VOLUME) {
+      scheduleHardwareOverlayAutoHide()
+    }
+  }
+
+  fun onHardwareVolumeKey(context: Context, isUp: Boolean, streamType: Int? = null) {
+    applyVolumeKeyStep(context, isUp, streamType, autoReleaseButton = true)
+  }
+
+  private fun applyVolumeKeyStep(
+    context: Context,
+    isUp: Boolean,
+    streamType: Int?,
+    autoReleaseButton: Boolean,
+  ) {
+    reloadSharedSettings(context)
+    val targetStream = streamType ?: SystemDeviceRepository.getActiveVolumeStream(context)
+    val nextLevel = SystemDeviceRepository.stepStreamVolume(context, targetStream, if (isUp) 1 else -1)
+    val mediaVol =
+      if (targetStream == AudioManager.STREAM_MUSIC) nextLevel
+      else SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_MUSIC)
+    val ringVol =
+      if (targetStream == AudioManager.STREAM_RING) nextLevel
+      else SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_RING)
+    val notifVol =
+      if (targetStream == AudioManager.STREAM_NOTIFICATION) nextLevel
+      else SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_NOTIFICATION)
+    val alarmVol =
+      if (targetStream == AudioManager.STREAM_ALARM) nextLevel
+      else SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_ALARM)
+    val callVol =
+      if (targetStream == AudioManager.STREAM_VOICE_CALL) nextLevel
+      else SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_VOICE_CALL)
+
+    _uiState.update {
+      it.copy(
+        volume = mediaVol,
+        ringVolume = ringVol,
+        notificationVolume = notifVol,
+        alarmVolume = alarmVol,
+        callVolume = callVol,
+        hardwareOverlayMode = HardwareOverlayMode.VOLUME,
+        hardwareButtonPressed = if (isUp) HardwareButtonKind.VOLUME_UP else HardwareButtonKind.VOLUME_DOWN,
+        hardwareOverlayExpanded =
+          if (it.hardwareOverlayMode == HardwareOverlayMode.VOLUME) it.hardwareOverlayExpanded else false,
+      )
+    }
+    if (autoReleaseButton) {
+      scheduleHardwareButtonRelease()
+      scheduleHardwareOverlayAutoHide()
+    } else {
+      hardwareAutoHideJob?.cancel()
+      hardwarePressReleaseJob?.cancel()
+    }
+  }
+
+  fun onExternalVolumeChanged(context: Context, streamType: Int, newIndex: Int, prevIndex: Int) {
+    if (SystemDeviceRepository.isRecentProgrammaticVolumeWrite()) return
+    reloadSharedSettings(context)
+    val mediaVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_MUSIC)
+    val ringVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_RING)
+    val notifVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_NOTIFICATION)
+    val alarmVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_ALARM)
+    val callVol = SystemDeviceRepository.getStreamVolumeNormalized(context, AudioManager.STREAM_VOICE_CALL)
+    val isUp = newIndex >= prevIndex
+    _uiState.update {
+      it.copy(
+        volume = mediaVol,
+        ringVolume = ringVol,
+        notificationVolume = notifVol,
+        alarmVolume = alarmVol,
+        callVolume = callVol,
+        hardwareOverlayMode = HardwareOverlayMode.VOLUME,
+        hardwareButtonPressed = if (isUp) HardwareButtonKind.VOLUME_UP else HardwareButtonKind.VOLUME_DOWN,
+        hardwareOverlayExpanded =
+          if (it.hardwareOverlayMode == HardwareOverlayMode.VOLUME) it.hardwareOverlayExpanded else false,
+      )
+    }
+    scheduleHardwareButtonRelease()
+    scheduleHardwareOverlayAutoHide()
+  }
+
+  fun showHardwareVolumeOverlay(context: Context, expanded: Boolean = false) {
+    hardwareHoldJob?.cancel()
+    hardwareHoldIsUp = null
+    reloadSharedSettings(context)
+    refreshDeviceControls(context)
+    _uiState.update {
+      it.copy(
+        hardwareOverlayMode = HardwareOverlayMode.VOLUME,
+        hardwareButtonPressed = HardwareButtonKind.VOLUME_UP,
+        hardwareOverlayExpanded = expanded,
+      )
+    }
+    scheduleHardwareButtonRelease()
+    scheduleHardwareOverlayAutoHide()
+  }
+
+  fun showHardwarePowerOverlay(context: Context) {
+    hardwareHoldJob?.cancel()
+    hardwareHoldIsUp = null
+    reloadSharedSettings(context)
+    _uiState.update {
+      it.copy(
+        hardwareOverlayMode = HardwareOverlayMode.POWER,
+        hardwareButtonPressed = HardwareButtonKind.POWER,
+        hardwareOverlayExpanded = false,
+      )
+    }
+    scheduleHardwareButtonRelease()
+    scheduleHardwareOverlayAutoHide(timeoutMs = 5500L)
+  }
+
+  fun releaseHardwareButtonPress() {
+    hardwareHoldJob?.cancel()
+    hardwareHoldJob = null
+    hardwareHoldIsUp = null
+    hardwarePressReleaseJob?.cancel()
+    _uiState.update {
+      if (it.hardwareButtonPressed == HardwareButtonKind.NONE) it
+      else it.copy(hardwareButtonPressed = HardwareButtonKind.NONE)
+    }
+  }
+
+  fun setHardwareOverlayExpanded(expanded: Boolean) {
+    _uiState.update { it.copy(hardwareOverlayExpanded = expanded) }
+    scheduleHardwareOverlayAutoHide(timeoutMs = if (expanded) 6000L else 2800L)
+  }
+
+  fun setStreamVolumeFromOverlay(context: Context, streamType: Int, value: Float) {
+    val clamped = value.coerceIn(0f, 1f)
+    SystemDeviceRepository.setStreamVolumeNormalized(context, streamType, clamped)
+    _uiState.update { state ->
+      when (streamType) {
+        AudioManager.STREAM_RING -> state.copy(ringVolume = clamped)
+        AudioManager.STREAM_NOTIFICATION -> state.copy(notificationVolume = clamped)
+        AudioManager.STREAM_ALARM -> state.copy(alarmVolume = clamped)
+        AudioManager.STREAM_VOICE_CALL -> state.copy(callVolume = clamped)
+        else -> state.copy(volume = clamped)
+      }
+    }
+    scheduleHardwareOverlayAutoHide(
+      timeoutMs = if (_uiState.value.hardwareOverlayExpanded) 6000L else 2800L,
+    )
+  }
+
+  fun dismissHardwareOverlay() {
+    hardwareHoldJob?.cancel()
+    hardwareHoldJob = null
+    hardwareHoldIsUp = null
+    hardwareAutoHideJob?.cancel()
+    hardwarePressReleaseJob?.cancel()
+    _uiState.update {
+      it.copy(
+        hardwareOverlayMode = HardwareOverlayMode.NONE,
+        hardwareButtonPressed = HardwareButtonKind.NONE,
+        hardwareOverlayExpanded = false,
+      )
+    }
+  }
+
+  fun setHardwareButtonProfile(context: Context, profile: HardwareButtonProfile) {
+    SystemDeviceRepository.saveHardwareButtonProfile(context, profile)
+    _uiState.update {
+      it.copy(
+        hardwareButtonProfile = profile,
+        volumeButtonEdge = profile.volumeEdge,
+        powerButtonEdge = profile.powerEdge,
+        volumeButtonYFraction = profile.volumeCenterFraction,
+        powerButtonYFraction = profile.powerCenterFraction,
+      )
+    }
+  }
+
+  fun setHardwareButtonEdges(
+    context: Context,
+    volumeEdge: HardwareButtonEdge,
+    powerEdge: HardwareButtonEdge,
+  ) {
+    SystemDeviceRepository.saveHardwareButtonEdges(context, volumeEdge, powerEdge)
+    _uiState.update {
+      it.copy(
+        volumeButtonEdge = volumeEdge,
+        powerButtonEdge = powerEdge,
+      )
+    }
+  }
+
+  fun setHardwareButtonYFractions(context: Context, volumeY: Float, powerY: Float) {
+    val v = volumeY.coerceIn(0.10f, 0.88f)
+    val p = powerY.coerceIn(0.10f, 0.88f)
+    SystemDeviceRepository.saveHardwareButtonYFractions(context, v, p)
+    _uiState.update {
+      it.copy(volumeButtonYFraction = v, powerButtonYFraction = p)
+    }
+  }
+
+  fun updateBackGesture(
+    active: Boolean,
+    isLeftEdge: Boolean,
+    yFraction: Float,
+    progress: Float,
+  ) {
+    _uiState.update {
+      it.copy(
+        backGestureActive = active,
+        backGestureIsLeftEdge = isLeftEdge,
+        backGestureYFraction = yFraction.coerceIn(0.14f, 0.86f),
+        backGestureProgress = progress.coerceIn(0f, 1f),
+      )
+    }
+  }
+
+  fun clearBackGesture() {
+    _uiState.update {
+      if (!it.backGestureActive && it.backGestureProgress == 0f) it
+      else it.copy(backGestureActive = false, backGestureProgress = 0f)
+    }
+  }
+
+  fun setCustomBackGestureEnabled(context: Context, enabled: Boolean) {
+    SystemDeviceRepository.saveCustomBackGestureEnabled(context, enabled)
+    _uiState.update {
+      it.copy(
+        customBackGestureEnabled = enabled,
+        backGestureActive = if (enabled) it.backGestureActive else false,
+        backGestureProgress = if (enabled) it.backGestureProgress else 0f,
+      )
+    }
+    AosShadeService.instance?.reloadCustomBackSettings()
+  }
+
+  private fun scheduleHardwareButtonRelease() {
+    hardwarePressReleaseJob?.cancel()
+    hardwarePressReleaseJob =
+      viewModelScope.launch {
+        delay(260L)
+        _uiState.update {
+          if (it.hardwareButtonPressed == HardwareButtonKind.NONE) it
+          else it.copy(hardwareButtonPressed = HardwareButtonKind.NONE)
+        }
+      }
+  }
+
+  private fun scheduleHardwareOverlayAutoHide(timeoutMs: Long = 2800L) {
+    hardwareAutoHideJob?.cancel()
+    hardwareAutoHideJob =
+      viewModelScope.launch {
+        delay(timeoutMs)
+        _uiState.update {
+          if (it.hardwareOverlayMode == HardwareOverlayMode.NONE) it
+          else it.copy(
+            hardwareOverlayMode = HardwareOverlayMode.NONE,
+            hardwareButtonPressed = HardwareButtonKind.NONE,
+            hardwareOverlayExpanded = false,
+          )
+        }
+      }
+  }
+
   fun dismissNotification(key: String) {
     NotificationMonitor.dismissNotification(key)
   }
@@ -1015,13 +1464,19 @@ class LuminaViewModel : ViewModel() {
     _uiState.update { it.copy(openFolderId = folderId) }
   }
 
-  fun renameFolder(folderId: String, newTitle: String) {
+  fun renameFolder(folderId: String, newTitle: String, context: Context? = null) {
     val clean = newTitle.take(18)
     _uiState.update { state ->
-      state.copy(
-        page0Items = updateFolderTitleInList(state.page0Items, folderId, clean),
-        page1Items = updateFolderTitleInList(state.page1Items, folderId, clean),
-      )
+      val next0 = updateFolderTitleInList(state.page0Items, folderId, clean)
+      val next1 = updateFolderTitleInList(state.page1Items, folderId, clean)
+      context?.let { ctx ->
+        val allFolders =
+          (next0 + next1)
+            .filterIsInstance<HomeGridItem.FolderItem>()
+            .map { it.folder }
+        SystemDeviceRepository.saveFolders(ctx, allFolders)
+      }
+      state.copy(page0Items = next0, page1Items = next1)
     }
   }
 
@@ -1108,8 +1563,14 @@ class LuminaViewModel : ViewModel() {
         } else {
           state.page0Items.filterNot { it.id == "w_${widget.name}" }
         }
-      context?.let { SystemDeviceRepository.saveOrder(it, "page0", nextItems0.map { i -> i.id }) }
-      state.copy(visibleWidgets = next, page0Items = nextItems0)
+      val nextItems1 =
+        if (adding) state.page1Items
+        else state.page1Items.filterNot { it.id == "w_${widget.name}" }
+      context?.let {
+        SystemDeviceRepository.saveOrder(it, "page0", nextItems0.map { i -> i.id })
+        SystemDeviceRepository.saveOrder(it, "page1", nextItems1.map { i -> i.id })
+      }
+      state.copy(visibleWidgets = next, page0Items = nextItems0, page1Items = nextItems1)
     }
   }
 
@@ -1120,41 +1581,58 @@ class LuminaViewModel : ViewModel() {
       if (wt != null) {
         _uiState.update { state ->
           val nextVisible = state.visibleWidgets - wt
-          context?.let { SystemDeviceRepository.savePrefs(it, visibleWidgets = nextVisible) }
+          val next0 = state.page0Items.filterNot { it.id == itemId }
+          val next1 = state.page1Items.filterNot { it.id == itemId }
+          context?.let {
+            SystemDeviceRepository.savePrefs(it, visibleWidgets = nextVisible)
+            SystemDeviceRepository.saveOrder(it, "page0", next0.map { i -> i.id })
+            SystemDeviceRepository.saveOrder(it, "page1", next1.map { i -> i.id })
+          }
           state.copy(
             visibleWidgets = nextVisible,
-            page0Items = state.page0Items.filterNot { it.id == itemId },
-            page1Items = state.page1Items.filterNot { it.id == itemId },
+            page0Items = next0,
+            page1Items = next1,
           )
         }
         return
       }
     }
     _uiState.update { state ->
-      when (pageIndex) {
-        0 -> state.copy(page0Items = state.page0Items.filterNot { it.id == itemId })
-        1 -> state.copy(page1Items = state.page1Items.filterNot { it.id == itemId })
-        else -> state
+      val next0 = if (pageIndex == 0) state.page0Items.filterNot { it.id == itemId } else state.page0Items
+      val next1 = if (pageIndex == 1) state.page1Items.filterNot { it.id == itemId } else state.page1Items
+      context?.let {
+        SystemDeviceRepository.saveOrder(it, "page0", next0.map { i -> i.id })
+        SystemDeviceRepository.saveOrder(it, "page1", next1.map { i -> i.id })
       }
+      state.copy(page0Items = next0, page1Items = next1)
     }
   }
 
-  fun addAppToHome(app: InstalledApp) {
+  fun addAppToHome(app: InstalledApp, context: Context? = null) {
     _uiState.update { state ->
       val exists =
         state.page0Items.any { it.id == "app_${app.id}" } ||
           state.page1Items.any { it.id == "app_${app.id}" } ||
           state.dockApps.any { it.id == app.id }
       if (exists) return@update state
+      val next0: List<HomeGridItem>
+      val next1: List<HomeGridItem>
       if (state.page0Items.size < 16) {
-        state.copy(page0Items = state.page0Items + HomeGridItem.AppItem(app))
+        next0 = state.page0Items + HomeGridItem.AppItem(app)
+        next1 = state.page1Items
       } else {
-        state.copy(page1Items = state.page1Items + HomeGridItem.AppItem(app))
+        next0 = state.page0Items
+        next1 = state.page1Items + HomeGridItem.AppItem(app)
       }
+      context?.let {
+        SystemDeviceRepository.saveOrder(it, "page0", next0.map { i -> i.id })
+        SystemDeviceRepository.saveOrder(it, "page1", next1.map { i -> i.id })
+      }
+      state.copy(page0Items = next0, page1Items = next1)
     }
   }
 
-  fun handleEditReorderTap(pageIndex: Int, itemId: String) {
+  fun handleEditReorderTap(pageIndex: Int, itemId: String, context: Context? = null) {
     _uiState.update { state ->
       val selected = state.selectedReorderItemId
       if (selected == null) {
@@ -1170,6 +1648,9 @@ class LuminaViewModel : ViewModel() {
           val tmp = mutable[idxA]
           mutable[idxA] = mutable[idxB]
           mutable[idxB] = tmp
+          context?.let {
+            SystemDeviceRepository.saveOrder(it, "page$pageIndex", mutable.map { item -> item.id })
+          }
           if (pageIndex == 0) {
             state.copy(page0Items = mutable, selectedReorderItemId = null)
           } else {
@@ -1211,6 +1692,59 @@ class LuminaViewModel : ViewModel() {
 
   fun persistWidgetOrder(context: Context) {
     SystemDeviceRepository.saveOrder(context, "widgets", _uiState.value.widgetOrder)
+  }
+
+  fun setWidgetSpan(
+    context: Context?,
+    widgetHostManager: LauncherWidgetHostManager?,
+    itemId: String,
+    cols: Int,
+    rows: Int,
+  ) {
+    val safeCols = cols.coerceIn(1, 8)
+    val safeRows = rows.coerceIn(1, 3)
+    val nextSpan = WidgetSpan(safeCols, safeRows)
+    _uiState.update { state ->
+      val nextSizes = state.widgetSizes + (itemId to nextSpan)
+      var nextAndroid = state.addedAndroidWidgets
+      var nextP0 = state.page0Items
+      var nextP1 = state.page1Items
+
+      if (itemId.startsWith("a_")) {
+        val appWidgetId = itemId.removePrefix("a_").toIntOrNull()
+        if (appWidgetId != null) {
+          nextAndroid =
+            nextAndroid.map { w ->
+              if (w.appWidgetId == appWidgetId) w.copy(spanCols = safeCols, spanRows = safeRows) else w
+            }
+          nextP0 =
+            nextP0.map { item ->
+              if (item is HomeGridItem.AndroidWidgetItem && item.id == itemId) {
+                item.copy(widget = item.widget.copy(spanCols = safeCols, spanRows = safeRows))
+              } else {
+                item
+              }
+            }
+          nextP1 =
+            nextP1.map { item ->
+              if (item is HomeGridItem.AndroidWidgetItem && item.id == itemId) {
+                item.copy(widget = item.widget.copy(spanCols = safeCols, spanRows = safeRows))
+              } else {
+                item
+              }
+            }
+          widgetHostManager?.saveAddedWidgets(nextAndroid)
+        }
+      }
+
+      context?.let { SystemDeviceRepository.saveWidgetSizes(it, nextSizes) }
+      state.copy(
+        widgetSizes = nextSizes,
+        addedAndroidWidgets = nextAndroid,
+        page0Items = nextP0,
+        page1Items = nextP1,
+      )
+    }
   }
 
   /** Reorders apps inside an App Library category. [currentIds] is the order currently shown. */

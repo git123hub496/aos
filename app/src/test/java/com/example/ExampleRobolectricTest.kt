@@ -7,13 +7,17 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.Build
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,21 +29,29 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.media.NotificationMonitor
 import com.example.model.AosNotification
 import com.example.model.AppCategory
+import com.example.model.BluetoothStatusInfo
 import com.example.model.CalendarAgendaSnapshot
 import com.example.model.CalendarDayScope
 import com.example.model.CalendarEvent
 import com.example.model.CallActionRole
+import com.example.model.HardwareButtonEdge
+import com.example.model.HardwareOverlayMode
 import com.example.model.HomeGridItem
 import com.example.model.IconStyleMode
 import com.example.model.InstalledApp
+import com.example.model.WidgetSpan
 import com.example.model.WidgetType
+import com.example.model.WifiStatusInfo
 import com.example.state.LuminaUiState
 import com.example.state.LuminaViewModel
+import com.example.ui.components.BackGesturePillOverlay
+import com.example.ui.components.HardwareButtonOverlay
 import com.example.ui.components.NotificationCenterOverlay
 import com.example.ui.components.QuickControlShadeOverlay
 import com.example.ui.components.UnifiedShadeOverlay
 import com.example.ui.home.AppContextMenuOverlay
 import com.example.ui.home.CalendarAgendaWidgetCard
+import com.example.ui.home.HomeGridLayoutEngine
 import com.example.ui.icons.IconThemeEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -396,7 +408,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `unified shade switches from controls to notifications without time header and supports swipe to remove`() {
+  fun `unified shade displays time and battery header and switches to notifications with swipe to remove`() {
     val vm = LuminaViewModel()
     vm.setControlShadeProgress(1f)
     var dismissedKey: String? = null
@@ -419,6 +431,8 @@ class ExampleRobolectricTest {
             currentTimeText = "9:28",
             currentDateLabel = "MONDAY",
             currentDayNumber = "21",
+            batteryPercent = 82,
+            isBatteryCharging = true,
             notifications = listOf(sampleNotif),
           ),
         onDismiss = {},
@@ -447,16 +461,19 @@ class ExampleRobolectricTest {
     }
 
     composeRule.onNodeWithTag("unified_shade_overlay").assertIsDisplayed()
-    composeRule.onNodeWithTag("cc_airplane").assertIsDisplayed()
-    composeRule.onNodeWithText("9:28").assertDoesNotExist()
+    composeRule.onNodeWithTag("shade_header_time").assertIsDisplayed()
+    composeRule.onNodeWithText("9:28").assertIsDisplayed()
+    composeRule.onNodeWithTag("shade_header_battery").assertIsDisplayed()
+    composeRule.onNodeWithText("82%").assertIsDisplayed()
     composeRule.onNodeWithText("MONDAY, 21").assertDoesNotExist()
+    composeRule.onNodeWithTag("cc_airplane").assertIsDisplayed()
 
     composeRule.onNodeWithTag("unified_shade_tab_notifications").performClick()
     composeRule.mainClock.advanceTimeBy(1200)
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("unified_shade_tab_notifications").assertIsSelected()
     composeRule.onNodeWithTag("notification_center_content").assertIsDisplayed()
-    composeRule.onNodeWithText("9:28").assertDoesNotExist()
+    composeRule.onNodeWithTag("shade_header_time").assertIsDisplayed()
     composeRule.onNodeWithTag("notif_card").assertIsDisplayed()
 
     composeRule.onNodeWithTag("notif_card").performTouchInput { swipeLeft() }
@@ -509,5 +526,399 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("cc_dnd").assertIsDisplayed()
     composeRule.onNodeWithTag("cc_edge_overlay").assertIsDisplayed()
     composeRule.onNodeWithTag("cc_default_home").assertIsDisplayed()
+  }
+
+  @Test
+  fun `2D grid packing places 2 top and 2 bottom apps beside 2x2 widget on left or right and scales for tablets`() {
+    val apps =
+      (1..6).map { i ->
+        HomeGridItem.AppItem(
+          InstalledApp("pkg$i/a", "pkg$i", "a", "App$i", null, AppCategory.UTILITIES, Color.Blue),
+        )
+      }
+    val widget = HomeGridItem.BuiltInWidgetItem(WidgetType.WEATHER)
+
+    // Widget on left: 2 apps on row 0 (cols 2,3), 2 apps on row 1 (cols 2,3), then row 2 downward
+    val leftPacked = HomeGridLayoutEngine.pack(listOf(widget) + apps, columns = 4)
+    val leftAppPlacements = leftPacked.placements.drop(1)
+    assertEquals(0, leftAppPlacements[0].row)
+    assertEquals(2, leftAppPlacements[0].col)
+    assertEquals(0, leftAppPlacements[1].row)
+    assertEquals(3, leftAppPlacements[1].col)
+    assertEquals(1, leftAppPlacements[2].row)
+    assertEquals(2, leftAppPlacements[2].col)
+    assertEquals(1, leftAppPlacements[3].row)
+    assertEquals(3, leftAppPlacements[3].col)
+    assertEquals(2, leftAppPlacements[4].row)
+    assertEquals(0, leftAppPlacements[4].col)
+
+    // Two apps before widget -> widget on right (cols 2,3), next 2 apps fill row 1 cols 0,1
+    val rightOrder = listOf(apps[0], apps[1], widget, apps[2], apps[3], apps[4])
+    val rightPacked = HomeGridLayoutEngine.pack(rightOrder, columns = 4)
+    val rightWidget = rightPacked.placements.first { it.item.id == widget.id }
+    assertEquals(2, rightWidget.col)
+    assertEquals(0, rightWidget.row)
+    val thirdApp = rightPacked.placements.first { it.item.id == apps[2].id }
+    val fourthApp = rightPacked.placements.first { it.item.id == apps[3].id }
+    assertEquals(1, thirdApp.row)
+    assertEquals(0, thirdApp.col)
+    assertEquals(1, fourthApp.row)
+    assertEquals(1, fourthApp.col)
+
+    // Tablet 8 columns & custom span
+    assertEquals(8, HomeGridLayoutEngine.columnsForWidthDp(1024f))
+    val widePacked =
+      HomeGridLayoutEngine.pack(
+        listOf(widget) + apps,
+        columns = 8,
+        widgetSpans = mapOf(widget.id to WidgetSpan(4, 2)),
+      )
+    assertEquals(4, widePacked.placements.first().spanCols)
+    assertEquals(4, widePacked.placements[1].col)
+    assertEquals(0, widePacked.placements[1].row)
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `edit mode macaroni resize handle scales widget span`() {
+    val vm = LuminaViewModel()
+    vm.toggleWidgetVisibility(WidgetType.WEATHER)
+    vm.setEditMode(true)
+
+    composeRule.setContent {
+      LuminaOsRoot(viewModel = vm)
+    }
+
+    composeRule.mainClock.advanceTimeBy(400)
+    composeRule.onNodeWithTag("widget_resize_handle_w_WEATHER").assertIsDisplayed().performClick()
+    composeRule.mainClock.advanceTimeBy(400)
+    val updatedSpan = vm.uiState.value.widgetSizes["w_WEATHER"]
+    assertNotNull("Expected widgetSizes entry after tapping macaroni resize handle", updatedSpan)
+    assertEquals(4, updatedSpan!!.cols)
+  }
+
+  @Test
+  @Config(qualifiers = "w1024dp-h768dp")
+  fun `tablet unified shade anchors horizontally near touch origin`() {
+    val vm = LuminaViewModel()
+    vm.setShadeAnchorFraction(0.12f)
+    vm.setControlShadeProgress(1f)
+
+    composeRule.setContent {
+      val state by vm.uiState.collectAsState()
+      UnifiedShadeOverlay(
+        state = state,
+        onDismiss = {},
+        onOpenAirplaneSettings = {},
+        onOpenCellularSettings = {},
+        onOpenWifiSettings = {},
+        onOpenBluetoothSettings = {},
+        onTogglePlayPause = {},
+        onSkipNext = {},
+        onSkipPrev = {},
+        onBrightnessChange = {},
+        onVolumeChange = {},
+        onToggleFlashlight = {},
+        onLaunchTimer = {},
+        onLaunchCalculator = {},
+        onToggleScreenRecord = {},
+        onToggleDoNotDisturb = {},
+        onToggleTheme = {},
+        onToggleEdgeOverlay = {},
+        onRequestDefaultHome = {},
+        onOpenNotification = {},
+        onTriggerAction = { _, _ -> },
+        onDismissNotification = {},
+        onClearAll = {},
+        topInsetOverride = 24.dp,
+        bottomInsetOverride = 16.dp,
+      )
+    }
+
+    composeRule.waitForIdle()
+    val leftBounds = composeRule.onNodeWithTag("unified_shade_popover").getBoundsInRoot()
+
+    vm.setShadeAnchorFraction(0.88f)
+    composeRule.waitForIdle()
+    val rightBounds = composeRule.onNodeWithTag("unified_shade_popover").getBoundsInRoot()
+
+    assertTrue(
+      "Expected shade popover to anchor on right when swiping down from right edge (left=${leftBounds.left}, right=${rightBounds.left})",
+      rightBounds.left > leftBounds.left + 200.dp,
+    )
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `hardware volume overlay starts with media only and settings button expands all device volumes`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val vm = LuminaViewModel()
+    vm.onHardwareVolumeKey(context, isUp = true)
+
+    composeRule.setContent {
+      val state by vm.uiState.collectAsState()
+      HardwareButtonOverlay(
+        state = state,
+        showBackdrop = false,
+        onDismiss = { vm.dismissHardwareOverlay() },
+        onVolumeChange = { stream, v -> vm.setStreamVolumeFromOverlay(context, stream, v) },
+        onToggleExpand = { vm.setHardwareOverlayExpanded(!state.hardwareOverlayExpanded) },
+        onOpenSoundSettings = {},
+      )
+    }
+
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("hw_bezel_overlay").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_media_slider").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_settings_btn").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_ring_slider").assertDoesNotExist()
+    composeRule.onNodeWithTag("hw_volume_notif_slider").assertDoesNotExist()
+    composeRule.onNodeWithTag("hw_volume_alarm_slider").assertDoesNotExist()
+    composeRule.onNodeWithTag("hw_volume_call_slider").assertDoesNotExist()
+    composeRule.onNodeWithTag("hw_power_card").assertDoesNotExist()
+
+    composeRule.onNodeWithTag("hw_volume_settings_btn").performClick()
+    composeRule.mainClock.advanceTimeBy(400)
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("hw_volume_media_slider").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_ring_slider").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_notif_slider").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_alarm_slider").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_call_slider").assertIsDisplayed()
+    composeRule.onNodeWithTag("hw_volume_system_settings_btn").assertIsDisplayed()
+  }
+
+  @Test
+  fun `launcher setup and hardware button settings persist to storage without resetting`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.getSharedPreferences("aos_launcher_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+    val vm1 = LuminaViewModel()
+    vm1.toggleWidgetVisibility(WidgetType.CLOCK, context)
+    vm1.removeItemFromPage(0, "w_WEATHER", context)
+    vm1.setWidgetSpan(context, null, "w_CLOCK", cols = 4, rows = 2)
+    vm1.setHardwareButtonProfile(context, com.example.model.HardwareButtonProfile.LEFT_VOLUME_RIGHT_POWER)
+    vm1.setHardwareButtonYFractions(context, volumeY = 0.52f, powerY = 0.31f)
+    vm1.setGlassBlurRadiusDp(context, 18f)
+    vm1.setCustomBackGestureEnabled(context, false)
+
+    // Simulate fresh process/ViewModel reading back from device storage
+    val vm2 = LuminaViewModel()
+    vm2.reloadSharedSettings(context)
+    val savedWidgets = com.example.data.SystemDeviceRepository.readVisibleWidgets(context)
+    val savedSpans = com.example.data.SystemDeviceRepository.readWidgetSizes(context)
+    val savedOrder0 = com.example.data.SystemDeviceRepository.readOrder(context, "page0")
+
+    assertTrue("Clock widget should remain visible in storage", WidgetType.CLOCK in savedWidgets)
+    assertTrue("Removed Weather widget should stay removed", WidgetType.WEATHER !in savedWidgets)
+    assertEquals(4, savedSpans["w_CLOCK"]?.cols)
+    assertEquals(2, savedSpans["w_CLOCK"]?.rows)
+    assertTrue("Clock should be saved in page0 order", "w_CLOCK" in savedOrder0)
+    assertTrue("Removed Weather should not be in page0 order", "w_WEATHER" !in savedOrder0)
+    assertEquals(
+      com.example.model.HardwareButtonProfile.LEFT_VOLUME_RIGHT_POWER,
+      vm2.uiState.value.hardwareButtonProfile,
+    )
+    assertEquals(0.52f, vm2.uiState.value.volumeButtonYFraction, 0.01f)
+    assertEquals(0.31f, vm2.uiState.value.powerButtonYFraction, 0.01f)
+    assertEquals(18f, vm2.uiState.value.glassBlurRadiusDp, 0.01f)
+    assertEquals(false, vm2.uiState.value.customBackGestureEnabled)
+  }
+
+  @Test
+  fun `external volume change opens volume overlay and skips programmatic echo`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val vm = LuminaViewModel()
+
+    // Programmatic write should suppress immediate echo
+    com.example.data.SystemDeviceRepository.markProgrammaticVolumeWrite()
+    vm.onExternalVolumeChanged(context, android.media.AudioManager.STREAM_MUSIC, 6, 5)
+    assertEquals(HardwareOverlayMode.NONE, vm.uiState.value.hardwareOverlayMode)
+
+    // Simulate external hardware volume button outside programmatic window
+    val field = com.example.data.SystemDeviceRepository::class.java.getDeclaredField("lastProgrammaticVolumeWriteMs")
+    field.isAccessible = true
+    field.setLong(com.example.data.SystemDeviceRepository, 0L)
+
+    vm.onExternalVolumeChanged(context, android.media.AudioManager.STREAM_RING, 4, 3)
+    assertEquals(HardwareOverlayMode.VOLUME, vm.uiState.value.hardwareOverlayMode)
+    assertEquals(com.example.model.HardwareButtonKind.VOLUME_UP, vm.uiState.value.hardwareButtonPressed)
+    assertTrue("Volume overlay should start compact on initial open", !vm.uiState.value.hardwareOverlayExpanded)
+  }
+
+  @Test
+  @Config(qualifiers = "w1024dp-h768dp")
+  fun `tablet volume overlay anchors on top, bottom, left, and right edges and persists`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.getSharedPreferences("aos_launcher_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+    val vm = LuminaViewModel()
+    vm.setHardwareButtonEdges(
+      context,
+      volumeEdge = HardwareButtonEdge.TOP,
+      powerEdge = HardwareButtonEdge.TOP,
+    )
+    vm.setHardwareButtonYFractions(context, volumeY = 0.25f, powerY = 0.50f)
+    vm.showHardwareVolumeOverlay(context)
+
+    composeRule.setContent {
+      val state by vm.uiState.collectAsState()
+      HardwareButtonOverlay(
+        state = state,
+        showBackdrop = false,
+        onDismiss = { vm.dismissHardwareOverlay() },
+        onVolumeChange = { _, _ -> },
+      )
+    }
+
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("hw_volume_anchor_TOP").assertIsDisplayed()
+    val topVolBounds = composeRule.onNodeWithTag("hw_volume_card").getBoundsInRoot()
+    assertTrue("Expected top-edge volume card near top edge (top=${topVolBounds.top})", topVolBounds.top < 100.dp)
+
+    vm.setHardwareButtonEdges(context, volumeEdge = HardwareButtonEdge.BOTTOM, powerEdge = HardwareButtonEdge.BOTTOM)
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("hw_volume_anchor_BOTTOM").assertIsDisplayed()
+    val bottomVolBounds = composeRule.onNodeWithTag("hw_volume_card").getBoundsInRoot()
+    assertTrue("Expected bottom-edge volume card near bottom edge (bottom=${bottomVolBounds.bottom})", bottomVolBounds.bottom > 520.dp)
+
+    vm.setHardwareButtonEdges(context, volumeEdge = HardwareButtonEdge.LEFT, powerEdge = HardwareButtonEdge.LEFT)
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("hw_volume_anchor_LEFT").assertIsDisplayed()
+
+    vm.setHardwareButtonEdges(context, volumeEdge = HardwareButtonEdge.RIGHT, powerEdge = HardwareButtonEdge.RIGHT)
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("hw_volume_anchor_RIGHT").assertIsDisplayed()
+
+    // Reload in fresh ViewModel to confirm edge persistence
+    val reloaded = LuminaViewModel()
+    reloaded.reloadSharedSettings(context)
+    assertEquals(HardwareButtonEdge.RIGHT, reloaded.uiState.value.volumeButtonEdge)
+  }
+
+  @Test
+  fun `holding volume button continuously repeats until released`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    val maxVol = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0)
+
+    val vm = LuminaViewModel()
+    vm.startHardwareVolumeHold(context, isUp = true, streamType = android.media.AudioManager.STREAM_MUSIC)
+    assertTrue(vm.isHardwareVolumeHoldActive(isUp = true))
+    assertEquals(com.example.model.HardwareButtonKind.VOLUME_UP, vm.uiState.value.hardwareButtonPressed)
+
+    val afterFirstStep = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+    assertTrue("Initial press should step volume above 0 (got $afterFirstStep)", afterFirstStep >= 1)
+
+    // Advance Robolectric main looper past initial 300ms delay + repeat ticks
+    var steps = 0
+    while (steps < 25 && audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) < maxVol.coerceAtMost(4)) {
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(100))
+      steps++
+    }
+    val afterHold = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+    assertTrue("Holding button should advance multiple steps beyond $afterFirstStep (got $afterHold)", afterHold > afterFirstStep)
+
+    vm.stopHardwareVolumeHold()
+    assertTrue(!vm.isHardwareVolumeHoldActive(isUp = true))
+    assertEquals(com.example.model.HardwareButtonKind.NONE, vm.uiState.value.hardwareButtonPressed)
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `shade long pressing wifi and bluetooth opens device connectivity details`() {
+    val vm = LuminaViewModel()
+    vm.setControlShadeProgress(1f)
+    val testState =
+      vm.uiState.value.copy(
+        wifiInfo =
+          WifiStatusInfo(
+            enabled = true,
+            connected = true,
+            ssid = "StudioNet-5G",
+            detail = "5 GHz - 866 Mbps",
+          ),
+        bluetoothInfo =
+          BluetoothStatusInfo(
+            enabled = true,
+            hasPermission = true,
+            connectedDevices = listOf("Studio Buds Pro"),
+            pairedDevices = listOf("Studio Buds Pro", "Keychron K3"),
+          ),
+      )
+
+    composeRule.setContent {
+      UnifiedShadeOverlay(
+        state = testState,
+        onDismiss = {},
+        onOpenAirplaneSettings = {},
+        onOpenCellularSettings = {},
+        onOpenWifiSettings = {},
+        onOpenBluetoothSettings = {},
+        onTogglePlayPause = {},
+        onSkipNext = {},
+        onSkipPrev = {},
+        onBrightnessChange = {},
+        onVolumeChange = {},
+        onToggleFlashlight = {},
+        onLaunchTimer = {},
+        onLaunchCalculator = {},
+        onToggleScreenRecord = {},
+        onToggleDoNotDisturb = {},
+        onToggleTheme = {},
+        onToggleEdgeOverlay = {},
+        onRequestDefaultHome = {},
+        onOpenNotification = {},
+        onTriggerAction = { _, _ -> },
+        onDismissNotification = {},
+        onClearAll = {},
+        topInsetOverride = 24.dp,
+        bottomInsetOverride = 16.dp,
+      )
+    }
+
+    composeRule.onNodeWithTag("cc_wifi").performTouchInput { longClick() }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("cc_connectivity_detail_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("cc_wifi_detail_title").assertIsDisplayed()
+    composeRule.onNodeWithText("StudioNet-5G").assertIsDisplayed()
+
+    composeRule.onNodeWithText("Close").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("cc_connectivity_detail_card").assertDoesNotExist()
+
+    composeRule.onNodeWithTag("cc_bluetooth").performTouchInput { longClick() }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("cc_connectivity_detail_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("cc_bluetooth_detail_title").assertIsDisplayed()
+    composeRule.onNodeWithText("Studio Buds Pro").assertIsDisplayed()
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `custom glass back gesture overlay renders readable pill on left and right edges`() {
+    val vm = LuminaViewModel()
+    vm.updateBackGesture(active = true, isLeftEdge = true, yFraction = 0.52f, progress = 0.65f)
+
+    composeRule.setContent {
+      val state by vm.uiState.collectAsState()
+      BackGesturePillOverlay(state = state, showBackdrop = false)
+    }
+
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("custom_back_gesture_pill").assertIsDisplayed()
+    composeRule.onNodeWithTag("custom_back_edge_LEFT").assertIsDisplayed()
+    composeRule.onNodeWithText("Back").assertIsDisplayed()
+
+    vm.updateBackGesture(active = true, isLeftEdge = false, yFraction = 0.45f, progress = 0.72f)
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("custom_back_edge_RIGHT").assertIsDisplayed()
+
+    vm.clearBackGesture()
+    composeRule.mainClock.advanceTimeBy(350)
+    composeRule.onNodeWithTag("custom_back_gesture_pill").assertDoesNotExist()
   }
 }

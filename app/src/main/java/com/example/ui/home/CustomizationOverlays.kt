@@ -15,6 +15,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
@@ -72,6 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.CustomWallpaperEntry
+import com.example.model.HardwareButtonEdge
+import com.example.model.HardwareButtonProfile
 import com.example.model.IconSizePreset
 import com.example.model.IconStyleMode
 import com.example.model.IconTintOption
@@ -248,6 +254,7 @@ fun IconStyleCustomizerOverlay(
       LiquidGlassSurface(
         modifier =
           Modifier
+            .widthIn(max = 560.dp)
             .fillMaxWidth()
             .testTag("icon_style_overlay")
             .clickable(
@@ -478,9 +485,10 @@ fun WallpaperStudioOverlay(
             start = 16.dp,
             end = 16.dp,
           ),
+      contentAlignment = Alignment.Center,
     ) {
       LiquidGlassSurface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.widthIn(max = 620.dp).fillMaxSize(),
         shape = LuminaSquircleShape,
         blurRadius = 30.dp,
       ) {
@@ -817,6 +825,7 @@ fun WallpaperStudioOverlay(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LauncherSettingsOverlay(
   visible: Boolean,
@@ -831,6 +840,12 @@ fun LauncherSettingsOverlay(
   onToggleParallax: (Boolean) -> Unit,
   onRequestDefaultHome: () -> Unit,
   onToggleEdgeOverlay: () -> Unit,
+  onSelectButtonProfile: (HardwareButtonProfile) -> Unit = {},
+  onSelectButtonEdges: (volumeEdge: HardwareButtonEdge, powerEdge: HardwareButtonEdge) -> Unit = { _, _ -> },
+  onButtonPositionsChange: (volumeY: Float, powerY: Float) -> Unit = { _, _ -> },
+  onPreviewVolumeOverlay: () -> Unit = {},
+  onPreviewPowerOverlay: () -> Unit = {},
+  onToggleCustomBackGesture: (Boolean) -> Unit = {},
 ) {
   val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   val safeTop = if (statusTop > 28.dp) statusTop else 28.dp
@@ -853,9 +868,10 @@ fun LauncherSettingsOverlay(
             start = 14.dp,
             end = 14.dp,
           ),
+      contentAlignment = Alignment.Center,
     ) {
       LiquidGlassSurface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.widthIn(max = 620.dp).fillMaxSize(),
         shape = LuminaSquircleShape,
         blurRadius = 30.dp,
       ) {
@@ -1220,6 +1236,173 @@ fun LauncherSettingsOverlay(
                       imageVector = if (state.edgeOverlayEnabled) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.OpenInNew,
                       contentDescription = null,
                       tint = Color.White,
+                    )
+                  }
+                }
+              }
+            }
+
+            // Volume Overlay & Navigation Gestures
+            item {
+              Text(
+                text = "Volume Overlay & Back Gesture",
+                style = MaterialTheme.typography.labelLarge.copy(color = Color.White.copy(alpha = 0.80f)),
+              )
+            }
+            item {
+              LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth().testTag("settings_hw_buttons_card"),
+                shape = LuminaSquircleShape,
+                blurRadius = 20.dp,
+              ) {
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(LuminaSquircleShape)
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .clickable { onToggleEdgeOverlay() }
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = "System-Wide Volume & Gesture Override",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                          color = Color.White,
+                          fontWeight = FontWeight.SemiBold,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text =
+                          if (state.edgeOverlayEnabled) "Active across all apps"
+                          else "Tap to enable Accessibility override",
+                        style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.72f)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Icon(
+                      imageVector = if (state.edgeOverlayEnabled) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.OpenInNew,
+                      contentDescription = "System-Wide Override Status",
+                      tint = if (state.edgeOverlayEnabled) LuminaCyan else Color.White,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+
+                  Row(
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "Custom Glass Back Gesture",
+                      style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
+                    )
+                    Switch(
+                      checked = state.customBackGestureEnabled,
+                      onCheckedChange = onToggleCustomBackGesture,
+                      modifier = Modifier.testTag("settings_back_gesture_switch"),
+                      colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LuminaCyan),
+                    )
+                  }
+
+                  PopoverDivider()
+
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = LuminaCyan, modifier = Modifier.size(18.dp))
+                    Text(
+                      text = "Volume Rocker Edge",
+                      style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
+                    )
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    HardwareButtonEdge.entries.forEach { edge ->
+                      val selected = state.volumeButtonEdge == edge
+                      LiquidGlassSurface(
+                        modifier =
+                          Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_hw_vol_edge_${edge.name}")
+                            .clickable { onSelectButtonEdges(edge, state.powerButtonEdge) }
+                            .then(
+                              if (selected) Modifier.border(1.5.dp, LuminaCyan, LuminaSquircleShape)
+                              else Modifier,
+                            ),
+                        shape = LuminaSquircleShape,
+                        blurRadius = 18.dp,
+                        tintColor = if (selected) LuminaBlue else null,
+                      ) {
+                        Text(
+                          text = edge.label,
+                          style = MaterialTheme.typography.labelSmall.copy(
+                            color = Color.White,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                          ),
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                    }
+                  }
+
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "Volume Position",
+                      style = MaterialTheme.typography.labelMedium.copy(color = Color.White),
+                    )
+                    Text(
+                      text = "${(state.volumeButtonYFraction * 100f).roundToInt()}%",
+                      style = MaterialTheme.typography.labelMedium.tabular().copy(color = LuminaCyan),
+                    )
+                  }
+                  Slider(
+                    value = state.volumeButtonYFraction.coerceIn(0.10f, 0.88f),
+                    onValueChange = { onButtonPositionsChange(it, state.powerButtonYFraction) },
+                    valueRange = 0.10f..0.88f,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_hw_volume_y_slider"),
+                    colors = SliderDefaults.colors(
+                      thumbColor = Color.White,
+                      activeTrackColor = LuminaCyan,
+                      inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+                    ),
+                  )
+
+                  LiquidGlassSurface(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_preview_volume_btn")
+                        .clickable(onClick = onPreviewVolumeOverlay),
+                    shape = LuminaSquircleShape,
+                    blurRadius = 18.dp,
+                  ) {
+                    Text(
+                      text = "Preview Volume Card",
+                      style = MaterialTheme.typography.labelMedium.copy(
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                      ),
                     )
                   }
                 }

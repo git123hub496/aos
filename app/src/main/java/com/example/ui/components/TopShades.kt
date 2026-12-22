@@ -2,10 +2,13 @@ package com.example.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +80,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -259,6 +265,9 @@ fun QuickControlContent(
   onRequestMediaAccess: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  var inspectedConnectivity by remember { mutableStateOf<InspectedConnectivity?>(null) }
+  val haptics = LocalHapticFeedback.current
+
   BoxWithConstraints(modifier = modifier) {
     val fitFullScreen = maxHeight >= 450.dp && maxHeight != Dp.Infinity
     val rowSpacing = if (fitFullScreen && maxHeight < 560.dp) 8.dp else 10.dp
@@ -321,6 +330,10 @@ fun QuickControlContent(
                 active = state.wifiEnabled && !state.airplaneMode,
                 activeColor = LuminaBlue,
                 onClick = onOpenWifiSettings,
+                onLongClick = {
+                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                  inspectedConnectivity = InspectedConnectivity.WIFI
+                },
                 modifier = Modifier.testTag("cc_wifi"),
               )
               ConnectivityOrbButton(
@@ -329,6 +342,10 @@ fun QuickControlContent(
                 active = state.bluetoothEnabled,
                 activeColor = LuminaBlue,
                 onClick = onOpenBluetoothSettings,
+                onLongClick = {
+                  haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                  inspectedConnectivity = InspectedConnectivity.BLUETOOTH
+                },
                 modifier = Modifier.testTag("cc_bluetooth"),
               )
             }
@@ -688,9 +705,239 @@ fun QuickControlContent(
         }
       }
     }
+
+    inspectedConnectivity?.let { target ->
+      ConnectivityDetailPopoverCard(
+        target = target,
+        state = state,
+        onOpenWifiSettings = {
+          inspectedConnectivity = null
+          onOpenWifiSettings()
+        },
+        onOpenBluetoothSettings = {
+          inspectedConnectivity = null
+          onOpenBluetoothSettings()
+        },
+        onDismiss = { inspectedConnectivity = null },
+      )
+    }
   }
 }
 
+private enum class InspectedConnectivity {
+  WIFI,
+  BLUETOOTH,
+}
+
+@Composable
+private fun ConnectivityDetailPopoverCard(
+  target: InspectedConnectivity,
+  state: LuminaUiState,
+  onOpenWifiSettings: () -> Unit,
+  onOpenBluetoothSettings: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  Box(
+    modifier =
+      Modifier
+        .fillMaxSize()
+        .background(Color.Black.copy(alpha = 0.36f))
+        .pointerInput(Unit) { detectTapGestures(onTap = { onDismiss() }) }
+        .padding(16.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    LiquidGlassSurface(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .testTag("cc_connectivity_detail_card")
+          .pointerInput(Unit) { detectTapGestures {} },
+      shape = LuminaSquircleShape,
+      blurRadius = 30.dp,
+      tintColor = null,
+      uniformBlur = true,
+    ) {
+      Column(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .background(Color(0x2E000000))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        if (target == InspectedConnectivity.WIFI) {
+          val wifi = state.wifiInfo
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Box(
+              modifier =
+                Modifier
+                  .size(40.dp)
+                  .clip(CircleShape)
+                  .background(if (wifi.enabled) LuminaBlue else Color.White.copy(alpha = 0.18f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(Icons.Rounded.Wifi, contentDescription = "Wi-Fi", tint = Color.White)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Wi-Fi Network",
+                style = MaterialTheme.typography.labelMedium.copy(color = Color.White.copy(alpha = 0.78f)),
+              )
+              Text(
+                text =
+                  when {
+                    !wifi.enabled -> "Wi-Fi Turned Off"
+                    !wifi.ssid.isNullOrBlank() -> wifi.ssid
+                    wifi.connected -> "Connected to Wi-Fi"
+                    else -> "Not Connected"
+                  },
+                style = MaterialTheme.typography.titleMedium.copy(
+                  color = Color.White,
+                  fontWeight = FontWeight.SemiBold,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("cc_wifi_detail_title"),
+              )
+            }
+          }
+          Text(
+            text = wifi.detail,
+            style = MaterialTheme.typography.bodySmall.copy(color = Color.White.copy(alpha = 0.84f)),
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            LiquidGlassSurface(
+              modifier =
+                Modifier
+                  .weight(1f)
+                  .height(48.dp)
+                  .clickable(onClick = onOpenWifiSettings),
+              shape = RoundedCornerShape(50),
+              blurRadius = 18.dp,
+              tintColor = LuminaBlue,
+            ) {
+              Text(
+                text = "Wi-Fi Settings",
+                style = MaterialTheme.typography.labelLarge.copy(
+                  color = Color.White,
+                  fontWeight = FontWeight.SemiBold,
+                ),
+              )
+            }
+            LiquidGlassSurface(
+              modifier =
+                Modifier
+                  .height(48.dp)
+                  .clickable(onClick = onDismiss),
+              shape = RoundedCornerShape(50),
+              blurRadius = 18.dp,
+              tintColor = null,
+            ) {
+              Text(
+                text = "Close",
+                style = MaterialTheme.typography.labelLarge.copy(color = Color.White),
+                modifier = Modifier.padding(horizontal = 18.dp),
+              )
+            }
+          }
+        } else {
+          val bt = state.bluetoothInfo
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Box(
+              modifier =
+                Modifier
+                  .size(40.dp)
+                  .clip(CircleShape)
+                  .background(if (bt.enabled) LuminaBlue else Color.White.copy(alpha = 0.18f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(Icons.Rounded.Bluetooth, contentDescription = "Bluetooth", tint = Color.White)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Bluetooth Devices",
+                style = MaterialTheme.typography.labelMedium.copy(color = Color.White.copy(alpha = 0.78f)),
+              )
+              Text(
+                text =
+                  when {
+                    !bt.hasPermission -> "Permission Needed"
+                    !bt.enabled -> "Bluetooth Turned Off"
+                    bt.connectedDevices.isNotEmpty() -> bt.connectedDevices.joinToString(", ")
+                    else -> "No Device Connected"
+                  },
+                style = MaterialTheme.typography.titleMedium.copy(
+                  color = Color.White,
+                  fontWeight = FontWeight.SemiBold,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("cc_bluetooth_detail_title"),
+              )
+            }
+          }
+          if (bt.hasPermission && bt.enabled && bt.pairedDevices.isNotEmpty()) {
+            Text(
+              text = "Paired: ${bt.pairedDevices.joinToString(", ")}",
+              style = MaterialTheme.typography.bodySmall.copy(color = Color.White.copy(alpha = 0.80f)),
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            LiquidGlassSurface(
+              modifier =
+                Modifier
+                  .weight(1f)
+                  .height(48.dp)
+                  .clickable(onClick = onOpenBluetoothSettings),
+              shape = RoundedCornerShape(50),
+              blurRadius = 18.dp,
+              tintColor = LuminaBlue,
+            ) {
+              Text(
+                text = "Bluetooth Settings",
+                style = MaterialTheme.typography.labelLarge.copy(
+                  color = Color.White,
+                  fontWeight = FontWeight.SemiBold,
+                ),
+              )
+            }
+            LiquidGlassSurface(
+              modifier =
+                Modifier
+                  .height(48.dp)
+                  .clickable(onClick = onDismiss),
+              shape = RoundedCornerShape(50),
+              blurRadius = 18.dp,
+              tintColor = null,
+            ) {
+              Text(
+                text = "Close",
+                style = MaterialTheme.typography.labelLarge.copy(color = Color.White),
+                modifier = Modifier.padding(horizontal = 18.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConnectivityOrbButton(
   icon: ImageVector,
@@ -698,6 +945,7 @@ private fun ConnectivityOrbButton(
   active: Boolean,
   activeColor: Color,
   onClick: () -> Unit,
+  onLongClick: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   Box(
@@ -707,7 +955,10 @@ private fun ConnectivityOrbButton(
         .clip(CircleShape)
         .background(if (active) activeColor else Color.White.copy(alpha = 0.14f))
         .border(1.dp, Color.White.copy(alpha = if (active) 0.48f else 0.16f), CircleShape)
-        .clickable(onClick = onClick),
+        .combinedClickable(
+          onClick = onClick,
+          onLongClick = onLongClick,
+        ),
     contentAlignment = Alignment.Center,
   ) {
     Icon(

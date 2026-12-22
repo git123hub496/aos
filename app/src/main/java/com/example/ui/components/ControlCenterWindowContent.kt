@@ -30,6 +30,7 @@ import com.example.ui.glass.LocalLuminaBackdrop
 import com.example.ui.glass.LuminaBackdropInfo
 import com.example.ui.glass.compatBlur
 import com.example.ui.glass.recordBackdrop
+import com.example.ui.glass.recordBackdropHidden
 import com.example.ui.theme.LuminaTheme
 import kotlin.math.max
 import kotlinx.coroutines.flow.StateFlow
@@ -189,6 +190,104 @@ fun HeadsUpWindowContent(
         onAction = { item, action -> viewModel.triggerNotificationAction(context, item, action) },
         onDismiss = { viewModel.dismissHeadsUp() },
       )
+    }
+  }
+}
+
+/**
+ * Global no-tint Liquid Glass Volume window drawn over any app by [AosShadeService].
+ */
+@Composable
+fun HardwareOverlayWindowContent(
+  viewModel: LuminaViewModel,
+  backdrop: StateFlow<ImageBitmap?>,
+) {
+  val context = LocalContext.current
+  val state by viewModel.uiState.collectAsState()
+  val shot by backdrop.collectAsState()
+  val layer = rememberGraphicsLayer()
+
+  LuminaTheme(isMidnight = state.isMidnightMode) {
+    Box(modifier = Modifier.fillMaxSize()) {
+      val bmp = shot
+      if (bmp != null) {
+        Box(modifier = Modifier.fillMaxSize().recordBackdropHidden(layer)) {
+          Image(
+            bitmap = bmp,
+            contentDescription = null,
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+      }
+      val glassBackdrop =
+        remember(layer, bmp, state.glassBlurRadiusDp, state.isPlainSurfaceMode, state.isMidnightMode) {
+          LuminaBackdropInfo(
+            isMidnight = state.isMidnightMode,
+            glassBlurRadiusDp = state.glassBlurRadiusDp,
+            isPlainSurfaceMode = state.isPlainSurfaceMode,
+            layer = if (bmp != null) layer else null,
+          )
+        }
+
+      CompositionLocalProvider(LocalLuminaBackdrop provides glassBackdrop) {
+        HardwareButtonOverlay(
+          state = state,
+          showBackdrop = bmp != null,
+          onDismiss = { viewModel.dismissHardwareOverlay() },
+          onVolumeChange = { stream, value -> viewModel.setStreamVolumeFromOverlay(context, stream, value) },
+          onToggleExpand = { viewModel.setHardwareOverlayExpanded(!state.hardwareOverlayExpanded) },
+          onOpenSoundSettings = {
+            SystemDeviceRepository.launchSystemAction(context, Intent(Settings.ACTION_SOUND_SETTINGS))
+            viewModel.dismissHardwareOverlay()
+          },
+        )
+      }
+    }
+  }
+}
+
+/**
+ * Global no-tint Liquid Glass Back Gesture indicator drawn above any app by [AosShadeService].
+ */
+@Composable
+fun BackGestureWindowContent(
+  viewModel: LuminaViewModel,
+  backdrop: StateFlow<ImageBitmap?>,
+) {
+  val state by viewModel.uiState.collectAsState()
+  val shot by backdrop.collectAsState()
+  val layer = rememberGraphicsLayer()
+
+  LuminaTheme(isMidnight = state.isMidnightMode) {
+    Box(modifier = Modifier.fillMaxSize()) {
+      val bmp = shot
+      if (bmp != null) {
+        Box(modifier = Modifier.fillMaxSize().recordBackdropHidden(layer)) {
+          Image(
+            bitmap = bmp,
+            contentDescription = null,
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+      }
+      val glassBackdrop =
+        remember(layer, bmp, state.glassBlurRadiusDp, state.isPlainSurfaceMode, state.isMidnightMode) {
+          LuminaBackdropInfo(
+            isMidnight = state.isMidnightMode,
+            glassBlurRadiusDp = state.glassBlurRadiusDp,
+            isPlainSurfaceMode = state.isPlainSurfaceMode,
+            layer = if (bmp != null) layer else null,
+          )
+        }
+
+      CompositionLocalProvider(LocalLuminaBackdrop provides glassBackdrop) {
+        BackGesturePillOverlay(
+          state = state,
+          showBackdrop = bmp != null,
+        )
+      }
     }
   }
 }

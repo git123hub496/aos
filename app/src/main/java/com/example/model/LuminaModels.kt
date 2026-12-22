@@ -34,32 +34,43 @@ data class FolderData(
   val apps: List<InstalledApp>,
 )
 
+@Immutable
+data class WidgetSpan(
+  val cols: Int,
+  val rows: Int,
+)
+
 sealed interface HomeGridItem {
   val id: String
   val spanCols: Int
+  val spanRows: Int
 
   @Immutable
   data class AppItem(val app: InstalledApp) : HomeGridItem {
     override val id: String = "app_${app.id}"
     override val spanCols: Int = 1
+    override val spanRows: Int = 1
   }
 
   @Immutable
   data class FolderItem(val folder: FolderData) : HomeGridItem {
     override val id: String = "folder_${folder.id}"
     override val spanCols: Int = 1
+    override val spanRows: Int = 1
   }
 
   @Immutable
   data class BuiltInWidgetItem(val type: WidgetType) : HomeGridItem {
     override val id: String = "w_${type.name}"
     override val spanCols: Int = type.spanCols
+    override val spanRows: Int = type.spanRows
   }
 
   @Immutable
   data class AndroidWidgetItem(val widget: AddedAndroidWidget) : HomeGridItem {
     override val id: String = "a_${widget.appWidgetId}"
-    override val spanCols: Int = widget.spanCols.coerceIn(2, 4)
+    override val spanCols: Int = widget.spanCols.coerceIn(1, 8)
+    override val spanRows: Int = widget.spanRows.coerceIn(1, 3)
   }
 }
 
@@ -69,6 +80,70 @@ enum class WidgetType(val title: String, val spanCols: Int, val spanRows: Int) {
   CLOCK("Clock", 2, 2),
   BATTERY("Battery", 2, 2),
   MUSIC("Now Playing", 4, 1),
+}
+
+enum class HardwareOverlayMode {
+  NONE,
+  VOLUME,
+  POWER,
+}
+
+enum class HardwareButtonKind {
+  NONE,
+  VOLUME_UP,
+  VOLUME_DOWN,
+  POWER,
+}
+
+enum class HardwareButtonEdge(val label: String) {
+  TOP("Top"),
+  RIGHT("Right"),
+  BOTTOM("Bottom"),
+  LEFT("Left"),
+}
+
+enum class HardwareButtonProfile(
+  val title: String,
+  val volumeCenterFraction: Float,
+  val powerCenterFraction: Float,
+  val volumeEdge: HardwareButtonEdge = HardwareButtonEdge.RIGHT,
+  val powerEdge: HardwareButtonEdge = HardwareButtonEdge.RIGHT,
+) {
+  POWER_ABOVE_VOLUME(
+    "Power above Volume",
+    0.46f,
+    0.27f,
+    HardwareButtonEdge.RIGHT,
+    HardwareButtonEdge.RIGHT,
+  ),
+  VOLUME_ABOVE_POWER(
+    "Volume above Power",
+    0.28f,
+    0.48f,
+    HardwareButtonEdge.RIGHT,
+    HardwareButtonEdge.RIGHT,
+  ),
+  LEFT_VOLUME_RIGHT_POWER(
+    "Volume Left / Power Right",
+    0.34f,
+    0.34f,
+    HardwareButtonEdge.LEFT,
+    HardwareButtonEdge.RIGHT,
+  ),
+  TOP_EDGE(
+    "Top Edge (Tablet)",
+    0.26f,
+    0.13f,
+    HardwareButtonEdge.TOP,
+    HardwareButtonEdge.TOP,
+  ),
+  BOTTOM_EDGE(
+    "Bottom Edge",
+    0.72f,
+    0.86f,
+    HardwareButtonEdge.BOTTOM,
+    HardwareButtonEdge.BOTTOM,
+  ),
 }
 
 enum class IconStyleMode(val title: String) {
@@ -205,6 +280,22 @@ data class CalendarEvent(
 data class RecentAppCard(
   val app: InstalledApp,
   val openedAtMillis: Long,
+)
+
+@Immutable
+data class WifiStatusInfo(
+  val enabled: Boolean = false,
+  val connected: Boolean = false,
+  val ssid: String? = null,
+  val detail: String = "Wi-Fi is turned off",
+)
+
+@Immutable
+data class BluetoothStatusInfo(
+  val enabled: Boolean = false,
+  val hasPermission: Boolean = false,
+  val connectedDevices: List<String> = emptyList(),
+  val pairedDevices: List<String> = emptyList(),
 )
 
 @Immutable

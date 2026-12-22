@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -119,10 +120,12 @@ fun AppHubPage(
   Column(
     modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     LiquidGlassSurface(
       modifier =
         Modifier
+          .widthIn(max = 560.dp)
           .fillMaxWidth()
           .height(48.dp)
           .testTag("hub_search_bar")
@@ -152,7 +155,7 @@ fun AppHubPage(
 
     if (groupedApps.isEmpty()) {
       LiquidGlassSurface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
         shape = LuminaSquircleShape,
         blurRadius = 24.dp,
       ) {
@@ -164,8 +167,8 @@ fun AppHubPage(
       }
     } else {
       LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
+        columns = GridCells.Adaptive(minSize = 158.dp),
+        modifier = Modifier.fillMaxSize().widthIn(max = 960.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(bottom = 12.dp),
@@ -352,6 +355,8 @@ fun FolderExpandedOverlay(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier =
           Modifier
+            .widthIn(max = 460.dp)
+            .fillMaxWidth()
             .padding(horizontal = 28.dp)
             .clickable(
               interactionSource = rememberMutableInteraction(),
@@ -466,6 +471,8 @@ fun HubCategoryExpandedOverlay(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier =
           Modifier
+            .widthIn(max = 500.dp)
+            .fillMaxWidth()
             .padding(horizontal = 28.dp)
             .clickable(
               interactionSource = rememberMutableInteraction(),
@@ -570,6 +577,7 @@ fun EditModeWidgetWallpaperSheet(
       LiquidGlassSurface(
         modifier =
           Modifier
+            .widthIn(max = 620.dp)
             .fillMaxWidth()
             .fillMaxHeight(0.84f)
             .testTag("customize_home_sheet")
