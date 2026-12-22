@@ -107,6 +107,7 @@ object SystemDeviceRepository {
   private const val WALLPAPER_GALLERY_DIR = "wallpapers"
   private const val KEY_DEVICE_WALLPAPER_SYNCED = "device_wallpaper_synced"
   private const val KEY_ORDER_PREFIX = "order_"
+  private const val KEY_WIDGET_SPANS = "widget_spans"
 
   private val essentialKeywords =
     listOf(
@@ -235,6 +236,25 @@ object SystemDeviceRepository {
       ?.split("\u001F")
       ?.filter { it.isNotEmpty() }
       .orEmpty()
+
+  // ---- Widget size (span) overrides ----
+
+  fun saveWidgetSpans(context: Context, spans: Map<String, Int>) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_WIDGET_SPANS, spans.entries.joinToString(",") { "${it.key}:${it.value}" })
+      .apply()
+  }
+
+  fun readWidgetSpans(context: Context): Map<String, Int> {
+    val raw =
+      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(KEY_WIDGET_SPANS, null) ?: return emptyMap()
+    return raw.split(',').mapNotNull { entry ->
+      val parts = entry.split(':')
+      if (parts.size == 2) parts[1].toIntOrNull()?.let { span -> parts[0] to span } else null
+    }.toMap()
+  }
 
   // ---- Device wallpaper ----
 
