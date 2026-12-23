@@ -91,6 +91,7 @@ import com.example.ui.theme.LuminaBlue
 import com.example.ui.theme.LuminaCyan
 import com.example.ui.theme.LuminaEmerald
 import com.example.ui.theme.LuminaMotion
+import com.example.ui.theme.LuminaOrange
 import com.example.ui.theme.tabular
 import kotlin.math.roundToInt
 
@@ -132,7 +133,7 @@ fun EditModePopoverMenu(
       LiquidGlassSurface(
         modifier =
           Modifier
-            .width(236.dp)
+            .width(244.dp)
             .testTag("edit_popover_menu")
             .clickable(
               interactionSource = remember { MutableInteractionSource() },
@@ -140,9 +141,11 @@ fun EditModePopoverMenu(
               onClick = {},
             ),
         shape = LuminaSquircleShape,
-        blurRadius = 30.dp,
+        blurRadius = 40.dp,
+        tintColor = null,
+        uniformBlur = true,
       ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().background(Color(0x660B1220))) {
           PopoverMenuRow(
             label = "Add Widgets",
             icon = Icons.Rounded.Widgets,
@@ -846,6 +849,7 @@ fun LauncherSettingsOverlay(
   onPreviewVolumeOverlay: () -> Unit = {},
   onPreviewPowerOverlay: () -> Unit = {},
   onToggleCustomBackGesture: (Boolean) -> Unit = {},
+  onToggleAosPieces: (Boolean) -> Unit = {},
 ) {
   val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
   val safeTop = if (statusTop > 28.dp) statusTop else 28.dp
@@ -903,7 +907,7 @@ fun LauncherSettingsOverlay(
           }
 
           LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth().testTag("settings_lazy_column"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(bottom = 16.dp),
           ) {
@@ -1299,14 +1303,25 @@ fun LauncherSettingsOverlay(
                   }
 
                   Row(
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Text(
-                      text = "Custom Glass Back Gesture",
-                      style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
-                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                      Text(
+                        text = "Custom Glass Back Gesture",
+                        style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
+                      )
+                      Text(
+                        text =
+                          if (!state.isGestureNavActive) "3-Button navigation active (paused)"
+                          else if (state.customBackGestureEnabled) "Active when navigation bar is on"
+                          else "Off (using system edge indicator)",
+                        style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.72f)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
                     Switch(
                       checked = state.customBackGestureEnabled,
                       onCheckedChange = onToggleCustomBackGesture,
@@ -1404,6 +1419,127 @@ fun LauncherSettingsOverlay(
                         fontWeight = FontWeight.SemiBold,
                       ),
                     )
+                  }
+                }
+              }
+            }
+
+            // Experimental Features
+            item {
+              Text(
+                text = "Experimental",
+                style = MaterialTheme.typography.labelLarge.copy(color = Color.White.copy(alpha = 0.80f)),
+              )
+            }
+            item {
+              LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth().testTag("settings_aos_pieces_card"),
+                shape = LuminaSquircleShape,
+                blurRadius = 20.dp,
+                tintColor = if (state.aosPiecesEnabled) LuminaBlue else null,
+              ) {
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleAosPieces(!state.aosPiecesEnabled) },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Row(
+                      modifier = Modifier.weight(1f).padding(end = 12.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (state.aosPiecesEnabled) LuminaCyan else LuminaOrange,
+                      )
+                      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                          Text(
+                            text = "aOS Pieces",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                              color = Color.White,
+                              fontWeight = FontWeight.SemiBold,
+                            ),
+                          )
+                          Box(
+                            modifier =
+                              Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(LuminaOrange.copy(alpha = 0.22f))
+                                .border(0.8.dp, LuminaOrange.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                          ) {
+                            Text(
+                              text = "EXPERIMENTAL",
+                              style = MaterialTheme.typography.labelSmall.copy(
+                                color = LuminaOrange,
+                                fontWeight = FontWeight.Bold,
+                              ),
+                            )
+                          }
+                        }
+                        Text(
+                          text =
+                            if (state.aosPiecesEnabled) {
+                              "Floating blurred liquid glass pieces over buttons in other apps"
+                            } else {
+                              "Finds buttons outside aOS and places a blurred liquid glass piece on top"
+                            },
+                          style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.74f)),
+                        )
+                      }
+                    }
+                    Switch(
+                      checked = state.aosPiecesEnabled,
+                      onCheckedChange = onToggleAosPieces,
+                      modifier = Modifier.testTag("settings_aos_pieces_switch"),
+                      colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LuminaCyan),
+                    )
+                  }
+
+                  if (state.aosPiecesEnabled && !state.edgeOverlayEnabled) {
+                    Row(
+                      modifier =
+                        Modifier
+                          .fillMaxWidth()
+                          .height(48.dp)
+                          .clip(LuminaSquircleShape)
+                          .background(LuminaOrange.copy(alpha = 0.16f))
+                          .border(1.dp, LuminaOrange.copy(alpha = 0.45f), LuminaSquircleShape)
+                          .testTag("settings_aos_pieces_enable_accessibility")
+                          .clickable { onToggleEdgeOverlay() }
+                          .padding(horizontal = 12.dp),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(
+                        text = "Enable System Shades & Alerts to overlay other apps",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                          color = Color.White,
+                          fontWeight = FontWeight.Medium,
+                        ),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Open Accessibility Settings",
+                        tint = LuminaOrange,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    }
                   }
                 }
               }

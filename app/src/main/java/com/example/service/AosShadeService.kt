@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect as AndroidRect
@@ -41,9 +42,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.example.data.SystemDeviceRepository
 import com.example.media.NotificationMonitor
 import com.example.model.HardwareOverlayMode
 import com.example.state.LuminaViewModel
+import com.example.ui.components.AosPiecesWindowContent
 import com.example.ui.components.BackGestureWindowContent
 import com.example.ui.components.ControlCenterWindowContent
 import com.example.ui.components.HardwareOverlayWindowContent
@@ -77,14 +80,18 @@ class AosShadeService : AccessibilityService() {
   private var rightBackStrip: View? = null
   private var backIndicatorRoot: FrameLayout? = null
   private var backHideRunnable: Runnable? = null
+  private var piecesRoot: FrameLayout? = null
+  private var piecesScanRunnable: Runnable? = null
+  private var piecesCaptureRunnable: Runnable? = null
+  private var lastPiecesCaptureMs: Long = 0L
 
   private val backdrop = MutableStateFlow<ImageBitmap?>(null)
   private val hardwareBackdrop = MutableStateFlow<ImageBitmap?>(null)
   private val backBackdrop = MutableStateFlow<ImageBitmap?>(null)
+  private val piecesBackdrop = MutableStateFlow<ImageBitmap?>(null)
   private var panelOpen = false
   private var panelOpenedAtMs: Long = 0L
   private var panelBasePackage: String? = null
-  private var lastForegroundPackage: String? = null
   private var hideRunnable: Runnable? = null
   private var dragReleaseRunnable: Runnable? = null
   private val dismissFollowupRunnables = mutableListOf<Runnable>()
@@ -95,6 +102,17 @@ class AosShadeService : AccessibilityService() {
   private var lastKeyguardLockedMs: Long = 0L
   private var lastUnlockMs: Long = 0L
   private var receiverRegistered: Boolean = false
+  private var navObserverRegistered: Boolean = false
+
+  private val navModeObserver =
+    object : ContentObserver(main) {
+      override fun onChange(selfChange: Boolean) {
+        if (!::vm.isInitialized) return
+        vm.refreshNavigationMode(this@AosShadeService)
+        updateBackStripVisibility()
+        updateBackIndicatorVisibility()
+      }
+    }
 
   private val screenStateReceiver =
     object : BroadcastReceiver() {
@@ -105,6 +123,7 @@ class AosShadeService : AccessibilityService() {
             lastKeyguardLockedMs = SystemClock.uptimeMillis()
             lastStripTouchMs = 0L
             closePanelImmediate()
+            clearAosPieces()
             if (::vm.isInitialized) vm.dismissHardwareOverlay()
           }
           Intent.ACTION_USER_PRESENT -> {
@@ -123,13 +142,14 @@ class AosShadeService : AccessibilityService() {
     object : BroadcastReceiver() {
       override fun onReceive(context: Context?, intent: Intent?) {
         if (intent?.action != ACTION_VOLUME_CHANGED || !::vm.isInitialized) return
-        if (!isScreenInteractive() || isKeyguardLocked()) return
+        if (!isScreenInteractive()) return
         val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC)
         val nextVal = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, 0)
         val prevVal = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, nextVal)
         main.post {
           ensureHardwareWindow()
           if (hardwareRoot?.visibility != View.VISIBLE) {
+            if (isKeyguardLocked()) hardwareBackdrop.value = null
             captureBackdropInto(hardwareBackdrop)
           }
           vm.onExternalVolumeChanged(this@AosShadeService, stream, nextVal, prevVal)
@@ -160,7 +180,10 @@ class AosShadeService : AccessibilityService() {
     lifecycleOwner.resume()
     vm.startMediaMonitor(this)
     vm.initializeShadeData(this)
+    vm.loadInstalledApps(this)
     registerScreenReceiver()
+    registerNavModeObserver()
+    ensurePiecesWindow()
     attachTopStrip()
     ensureHeadsUpWindow()
     ensureHardwareWindow()
@@ -169,12 +192,16 @@ class AosShadeService : AccessibilityService() {
     observeHeadsUpVisibility()
     observeHardwareOverlayVisibility()
     observeBackGestureVisibility()
+    observeAosPiecesVisibility()
+    syncServiceEventMask()
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     if (!::wm.isInitialized) return
     forceClosePanel()
+    clearAosPieces()
+    reattachPiecesWindow()
     attachTopStrip()
     reattachHeadsUpWindow()
     reattachHardwareWindow()
@@ -234,12 +261,18 @@ class AosShadeService : AccessibilityService() {
       runCatching { unregisterReceiver(volumeChangedReceiver) }
       volumeReceiverRegistered = false
     }
+    if (navObserverRegistered) {
+      runCatching { contentResolver.unregisterContentObserver(navModeObserver) }
+      navObserverRegistered = false
+    }
     hideRunnable?.let { main.removeCallbacks(it) }
     dragReleaseRunnable?.let { main.removeCallbacks(it) }
     clearDismissFollowups()
     headsUpHideRunnable?.let { main.removeCallbacks(it) }
     hardwareHideRunnable?.let { main.removeCallbacks(it) }
     backHideRunnable?.let { main.removeCallbacks(it) }
+    piecesScanRunnable?.let { main.removeCallbacks(it) }
+    piecesCaptureRunnable?.let { main.removeCallbacks(it) }
     if (::wm.isInitialized) {
       topStrip?.let { runCatching { wm.removeViewImmediate(it) } }
       leftBackStrip?.let { runCatching { wm.removeViewImmediate(it) } }
@@ -248,6 +281,7 @@ class AosShadeService : AccessibilityService() {
       headsUpRoot?.let { runCatching { wm.removeViewImmediate(it) } }
       hardwareRoot?.let { runCatching { wm.removeViewImmediate(it) } }
       backIndicatorRoot?.let { runCatching { wm.removeViewImmediate(it) } }
+      piecesRoot?.let { runCatching { wm.removeViewImmediate(it) } }
     }
     topStrip = null
     leftBackStrip = null
@@ -257,10 +291,22 @@ class AosShadeService : AccessibilityService() {
     headsUpRoot = null
     hardwareRoot = null
     backIndicatorRoot = null
+    piecesRoot = null
     backdrop.value = null
     hardwareBackdrop.value = null
     backBackdrop.value = null
+    piecesBackdrop.value = null
     lifecycleOwner.destroy()
+  }
+
+  private fun registerNavModeObserver() {
+    if (navObserverRegistered) return
+    runCatching {
+      Settings.Secure.getUriFor("navigation_mode")?.let { uri ->
+        contentResolver.registerContentObserver(uri, false, navModeObserver)
+      }
+      navObserverRegistered = true
+    }
   }
 
   fun reloadCustomBackSettings() {
@@ -268,6 +314,45 @@ class AosShadeService : AccessibilityService() {
     main.post {
       vm.reloadSharedSettings(this)
       updateBackStripVisibility()
+      updateBackIndicatorVisibility()
+    }
+  }
+
+  fun reloadAosPiecesSettings() {
+    if (!::vm.isInitialized) return
+    main.post {
+      vm.reloadSharedSettings(this)
+      syncServiceEventMask()
+      if (!vm.uiState.value.aosPiecesEnabled) {
+        clearAosPieces()
+      } else {
+        ensurePiecesWindow()
+        schedulePiecesScan(isScroll = false, delayMs = 60L, forceCapture = true)
+      }
+    }
+  }
+
+  private fun syncServiceEventMask() {
+    if (!::vm.isInitialized) return
+    runCatching {
+      val info = serviceInfo ?: AccessibilityServiceInfo()
+      val baseTypes =
+        AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+      info.eventTypes =
+        if (vm.uiState.value.aosPiecesEnabled) {
+          baseTypes or
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+            AccessibilityEvent.TYPE_VIEW_SCROLLED
+        } else {
+          baseTypes
+        }
+      info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+      info.flags =
+        info.flags or
+          AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+          AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+      info.notificationTimeout = if (vm.uiState.value.aosPiecesEnabled) 40 else 20
+      serviceInfo = info
     }
   }
 
@@ -285,7 +370,7 @@ class AosShadeService : AccessibilityService() {
     ) {
       return super.onKeyEvent(event)
     }
-    if (!isScreenInteractive() || isKeyguardLocked()) {
+    if (!isScreenInteractive()) {
       return super.onKeyEvent(event)
     }
     if (event.action == KeyEvent.ACTION_DOWN) {
@@ -293,6 +378,7 @@ class AosShadeService : AccessibilityService() {
         main.post {
           ensureHardwareWindow()
           if (hardwareRoot?.visibility != View.VISIBLE) {
+            if (isKeyguardLocked()) hardwareBackdrop.value = null
             captureBackdropInto(hardwareBackdrop)
           }
           vm.showHardwareVolumeOverlay(this@AosShadeService)
@@ -304,6 +390,7 @@ class AosShadeService : AccessibilityService() {
           main.post {
             ensureHardwareWindow()
             if (hardwareRoot?.visibility != View.VISIBLE) {
+              if (isKeyguardLocked()) hardwareBackdrop.value = null
               captureBackdropInto(hardwareBackdrop)
             }
             vm.startHardwareVolumeHold(this@AosShadeService, isUp = isUp)
@@ -323,9 +410,15 @@ class AosShadeService : AccessibilityService() {
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     if (event == null || !::wm.isInitialized) return
     val type = event.eventType
+    val piecesEnabled = ::vm.isInitialized && vm.uiState.value.aosPiecesEnabled
+    val isPiecesOnlyEvent =
+      type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+        type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+
     if (
       type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-      type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+      type != AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+      (!piecesEnabled || !isPiecesOnlyEvent)
     ) {
       return
     }
@@ -335,6 +428,7 @@ class AosShadeService : AccessibilityService() {
       wasKeyguardLocked = true
       lastKeyguardLockedMs = now
       if (panelOpen) closePanelImmediate()
+      clearAosPieces()
       return
     }
 
@@ -342,6 +436,17 @@ class AosShadeService : AccessibilityService() {
       wasKeyguardLocked = true
       lastKeyguardLockedMs = now
       if (panelOpen) closePanelImmediate()
+      clearAosPieces()
+      if (!isPiecesOnlyEvent && detectSystemVolumeDialog(event)) {
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        ensureHardwareWindow()
+        if (hardwareRoot?.visibility != View.VISIBLE) {
+          hardwareBackdrop.value = null
+          captureBackdropInto(hardwareBackdrop)
+        }
+        vm.showHardwareVolumeOverlay(this)
+        updateHardwareWindowVisibility()
+      }
       return
     }
 
@@ -352,6 +457,30 @@ class AosShadeService : AccessibilityService() {
       if (panelOpen) closePanelImmediate()
       return
     }
+
+    if (piecesEnabled) {
+      if (panelOpen || vm.uiState.value.hardwareOverlayMode != HardwareOverlayMode.NONE || vm.uiState.value.backGestureActive) {
+        clearAosPieces()
+      } else {
+        when (type) {
+          AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+            piecesBackdrop.value = null
+            schedulePiecesScan(isScroll = true, delayMs = 35L, forceCapture = false)
+          }
+          AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+          AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+            schedulePiecesScan(isScroll = false, delayMs = 70L, forceCapture = true)
+          }
+          AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+            schedulePiecesScan(isScroll = false, delayMs = 120L, forceCapture = false)
+          }
+        }
+      }
+    } else {
+      clearAosPieces()
+    }
+
+    if (isPiecesOnlyEvent) return
 
     val inUnlockCooldown =
       (now - lastUnlockMs) < UNLOCK_COOLDOWN_MS ||
@@ -379,7 +508,6 @@ class AosShadeService : AccessibilityService() {
     if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
     val pkg = event.packageName?.toString()
     if (pkg == null || pkg == SYSTEM_UI || (pkg == packageName && panelOpen)) return
-    lastForegroundPackage = pkg
     if (panelOpen) {
       val sinceOpen = now - panelOpenedAtMs
       if (sinceOpen < 650L && panelBasePackage == null) {
@@ -731,7 +859,7 @@ class AosShadeService : AccessibilityService() {
         it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isFocused || it.isActive)
       } ?: list.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
     val pkg = runCatching { focusedApp?.root?.packageName?.toString() }.getOrNull()
-    return pkg?.takeIf { it != SYSTEM_UI && it != packageName } ?: lastForegroundPackage
+    return pkg?.takeIf { it != SYSTEM_UI && it != packageName }
   }
 
   private fun beginDrag() {
@@ -1123,7 +1251,7 @@ class AosShadeService : AccessibilityService() {
   private fun updateBackIndicatorVisibility() {
     val root = backIndicatorRoot ?: return
     val st = vm.uiState.value
-    val active = st.customBackGestureEnabled && st.backGestureActive
+    val active = st.effectiveCustomBackEnabled && st.backGestureActive
     if (active) {
       backHideRunnable?.let { main.removeCallbacks(it) }
       if (root.visibility != View.VISIBLE) {
@@ -1133,7 +1261,7 @@ class AosShadeService : AccessibilityService() {
       backHideRunnable?.let { main.removeCallbacks(it) }
       val r = Runnable {
         val cur = vm.uiState.value
-        if (!cur.customBackGestureEnabled || !cur.backGestureActive) {
+        if (!cur.effectiveCustomBackEnabled || !cur.backGestureActive) {
           backIndicatorRoot?.visibility = View.GONE
           backBackdrop.value = null
         }
@@ -1152,7 +1280,7 @@ class AosShadeService : AccessibilityService() {
   }
 
   private fun updateBackStripVisibility() {
-    val enabled = ::vm.isInitialized && vm.uiState.value.customBackGestureEnabled
+    val enabled = ::vm.isInitialized && vm.uiState.value.effectiveCustomBackEnabled
     val vis = if (enabled) View.VISIBLE else View.GONE
     leftBackStrip?.visibility = vis
     rightBackStrip?.visibility = vis
@@ -1219,17 +1347,20 @@ class AosShadeService : AccessibilityService() {
       }
     }
 
+    // Keep height strictly <= 200dp per edge so Android honors the full exclusion rect
+    // and suppresses the native system edge back arrow when Gesture Navigation is active.
+    val stripHeight = dp(196)
+    val stripWidth = dp(24)
+
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       view.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
         if (v.width > 0 && v.height > 0) {
-          v.systemGestureExclusionRects = listOf(AndroidRect(0, 0, v.width, v.height))
+          v.systemGestureExclusionRects =
+            listOf(AndroidRect(0, 0, v.width, v.height.coerceAtMost(dp(198))))
         }
       }
     }
 
-    val dm = resources.displayMetrics
-    val stripHeight = (dm.heightPixels * 0.62f).toInt().coerceAtLeast(dp(180))
-    val stripWidth = dp(16)
     val params =
       WindowManager.LayoutParams(
         stripWidth,
@@ -1243,7 +1374,7 @@ class AosShadeService : AccessibilityService() {
       ).apply {
         gravity = Gravity.BOTTOM or (if (isLeft) Gravity.START else Gravity.END)
         x = 0
-        y = navigationBarHeightPx() + dp(36)
+        y = navigationBarHeightPx() + dp(40)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
           layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -1256,7 +1387,212 @@ class AosShadeService : AccessibilityService() {
   }
 
   // ------------------------------------------------------------------------------------------
-  // Backdrop + system shade helpers
+  // Experimental aOS Pieces (Liquid Glass lenses over external app buttons)
+  // ------------------------------------------------------------------------------------------
+
+  private fun ensurePiecesWindow() {
+    if (piecesRoot != null) return
+
+    val root =
+      FrameLayout(this).apply {
+        setViewTreeLifecycleOwner(lifecycleOwner)
+        setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+        setViewTreeViewModelStoreOwner(lifecycleOwner)
+        visibility = View.GONE
+      }
+
+    val compose =
+      ComposeView(this).apply {
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        setContent {
+          AosPiecesWindowContent(
+            viewModel = vm,
+            backdrop = piecesBackdrop,
+          )
+        }
+      }
+    root.addView(
+      compose,
+      FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams.MATCH_PARENT,
+      ),
+    )
+
+    val params =
+      WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+          WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+        PixelFormat.TRANSLUCENT,
+      ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+      }
+
+    piecesRoot = root
+    runCatching { wm.addView(root, params) }
+  }
+
+  private fun reattachPiecesWindow() {
+    piecesRoot?.let { runCatching { wm.removeViewImmediate(it) } }
+    piecesRoot = null
+    ensurePiecesWindow()
+    updatePiecesWindowVisibility()
+  }
+
+  private fun observeAosPiecesVisibility() {
+    lifecycleOwner.lifecycleScope.launch {
+      vm.uiState.collect {
+        updatePiecesWindowVisibility()
+      }
+    }
+  }
+
+  private fun updatePiecesWindowVisibility() {
+    val root = piecesRoot ?: return
+    val st = vm.uiState.value
+    val active =
+      st.aosPiecesEnabled &&
+        st.aosPieces.isNotEmpty() &&
+        st.controlShadeProgress <= 0.05f &&
+        st.notificationShadeProgress <= 0.05f &&
+        st.hardwareOverlayMode == HardwareOverlayMode.NONE &&
+        !st.backGestureActive &&
+        !panelOpen &&
+        !isKeyguardLocked() &&
+        isScreenInteractive()
+    root.visibility = if (active) View.VISIBLE else View.GONE
+  }
+
+  private fun clearAosPieces() {
+    piecesScanRunnable?.let { main.removeCallbacks(it) }
+    piecesCaptureRunnable?.let { main.removeCallbacks(it) }
+    piecesBackdrop.value = null
+    if (::vm.isInitialized) vm.updateAosPieces(emptyList())
+    piecesRoot?.visibility = View.GONE
+  }
+
+  private fun schedulePiecesScan(isScroll: Boolean, delayMs: Long, forceCapture: Boolean) {
+    piecesScanRunnable?.let { main.removeCallbacks(it) }
+    val r = Runnable {
+      if (!::vm.isInitialized || !vm.uiState.value.aosPiecesEnabled) {
+        clearAosPieces()
+        return@Runnable
+      }
+      if (!isScreenInteractive() || isKeyguardLocked() || panelOpen ||
+        vm.uiState.value.hardwareOverlayMode != HardwareOverlayMode.NONE
+      ) {
+        clearAosPieces()
+        return@Runnable
+      }
+
+      val windowList = runCatching { windows }.getOrNull().orEmpty()
+      val activeFocusPkg =
+        windowList
+          .firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isFocused || it.isActive)
+          }
+          ?.let { runCatching { it.root?.packageName?.toString() }.getOrNull() }
+      if (activeFocusPkg == packageName) {
+        clearAosPieces()
+        return@Runnable
+      }
+
+      val dm = resources.displayMetrics
+      val prev = vm.uiState.value.aosPieces
+      val detected =
+        AosPiecesDetector.detectFromWindows(
+          windows = windowList,
+          aosPackageName = packageName,
+          screenWidthPx = dm.widthPixels,
+          screenHeightPx = dm.heightPixels,
+          statusBarHeightPx = statusBarHeightPx(),
+          navigationBarHeightPx = navigationBarHeightPx(),
+          density = dm.density,
+        )
+
+      vm.updateAosPieces(detected)
+      updatePiecesWindowVisibility()
+
+      if (detected.isEmpty()) {
+        piecesBackdrop.value = null
+      } else if (isScroll) {
+        schedulePiecesCapture(delayMs = 190L, minIntervalMs = 260L)
+      } else if (forceCapture || detected != prev || piecesBackdrop.value == null) {
+        schedulePiecesCapture(delayMs = 45L, minIntervalMs = 450L)
+      }
+    }
+    piecesScanRunnable = r
+    main.postDelayed(r, delayMs)
+  }
+
+  private fun schedulePiecesCapture(delayMs: Long, minIntervalMs: Long) {
+    piecesCaptureRunnable?.let { main.removeCallbacks(it) }
+    val r = Runnable {
+      if (!::vm.isInitialized || !vm.uiState.value.aosPiecesEnabled || vm.uiState.value.aosPieces.isEmpty()) {
+        return@Runnable
+      }
+      val now = SystemClock.uptimeMillis()
+      if (now - lastPiecesCaptureMs < minIntervalMs) return@Runnable
+      lastPiecesCaptureMs = now
+      captureBackdropForPieces()
+    }
+    piecesCaptureRunnable = r
+    main.postDelayed(r, delayMs)
+  }
+
+  private fun captureBackdropForPieces() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+      piecesBackdrop.value = null
+      return
+    }
+    val root = piecesRoot
+    val wasVisible = root?.visibility == View.VISIBLE
+    if (wasVisible) {
+      // Briefly hide only the pieces window so the screenshot captures the clean external app.
+      root.visibility = View.INVISIBLE
+    }
+    runCatching {
+      takeScreenshot(
+        Display.DEFAULT_DISPLAY,
+        mainExecutor,
+        object : TakeScreenshotCallback {
+          override fun onSuccess(screenshot: ScreenshotResult) {
+            val buffer = screenshot.hardwareBuffer
+            val colorSpace = screenshot.colorSpace
+            val safeBmp =
+              runCatching {
+                Bitmap.wrapHardwareBuffer(buffer, colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+              }.getOrNull()
+            runCatching { buffer.close() }
+            piecesBackdrop.value = safeBmp?.asImageBitmap()
+            updatePiecesWindowVisibility()
+          }
+
+          override fun onFailure(errorCode: Int) {
+            piecesBackdrop.value = null
+            updatePiecesWindowVisibility()
+          }
+        },
+      )
+    }.onFailure {
+      piecesBackdrop.value = null
+      updatePiecesWindowVisibility()
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Backdrop & system shade helpers
   // ------------------------------------------------------------------------------------------
 
   private fun captureBackdrop() = captureBackdropInto(backdrop)
@@ -1273,9 +1609,13 @@ class AosShadeService : AccessibilityService() {
         object : TakeScreenshotCallback {
           override fun onSuccess(screenshot: ScreenshotResult) {
             val buffer = screenshot.hardwareBuffer
-            val bmp = runCatching { Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace) }.getOrNull()
+            val colorSpace = screenshot.colorSpace
+            val safeBmp =
+              runCatching {
+                Bitmap.wrapHardwareBuffer(buffer, colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+              }.getOrNull()
             runCatching { buffer.close() }
-            target.value = bmp?.asImageBitmap()
+            target.value = safeBmp?.asImageBitmap()
           }
 
           override fun onFailure(errorCode: Int) {

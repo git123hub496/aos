@@ -450,13 +450,14 @@ object NotificationMonitor {
     val label =
       runCatching {
         val pm = context.packageManager
-        val info = pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+        val info =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
+          } else {
+            @Suppress("DEPRECATION")
+            pm.getApplicationInfo(pkg, 0)
+          }
         pm.getApplicationLabel(info).toString()
-      }.recoverCatching {
-        @Suppress("DEPRECATION")
-        val pm = context.packageManager
-        @Suppress("DEPRECATION")
-        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
       }.getOrDefault(pkg)
     labelCache[pkg] = label
     return label

@@ -122,6 +122,7 @@ object SystemDeviceRepository {
   private const val KEY_HW_VOLUME_EDGE = "hw_volume_edge"
   private const val KEY_HW_POWER_EDGE = "hw_power_edge"
   private const val KEY_CUSTOM_BACK_GESTURE = "custom_back_gesture_enabled"
+  private const val KEY_AOS_PIECES_ENABLED = "aos_pieces_enabled"
 
   @Volatile private var lastProgrammaticVolumeWriteMs: Long = 0L
 
@@ -433,6 +434,35 @@ object SystemDeviceRepository {
       .edit()
       .putBoolean(KEY_CUSTOM_BACK_GESTURE, enabled)
       .apply()
+  }
+
+  fun readAosPiecesEnabled(context: Context): Boolean =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_AOS_PIECES_ENABLED, false)
+
+  fun saveAosPiecesEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_AOS_PIECES_ENABLED, enabled)
+      .apply()
+  }
+
+  /**
+   * Returns true only when Android is using Gesture Navigation (mode == 2, pill bar visible),
+   * and false when using 3-button ("3 dots") or 2-button navigation (mode == 0 or 1).
+   */
+  fun isGestureNavigationActive(context: Context): Boolean {
+    val secureMode =
+      runCatching {
+        Settings.Secure.getInt(context.contentResolver, "navigation_mode", -1)
+      }.getOrDefault(-1)
+    if (secureMode >= 0) {
+      return secureMode == 2
+    }
+    val resId = context.resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
+    val resMode =
+      if (resId > 0) runCatching { context.resources.getInteger(resId) }.getOrDefault(0) else 0
+    return resMode == 2
   }
 
   fun hasPhysicalVolumeHardwareKeys(): Boolean {
@@ -1699,9 +1729,64 @@ object SystemDeviceRepository {
   }
 
   fun buildUninstallIntent(packageName: String): Intent =
-    Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")).apply {
-      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    Intent(Intent.ACTION_DELETE, Uri.fromParts("package", packageName, null))
+
+  fun isNonUpdatableSystemApp(context: Context, packageName: String): Boolean {
+    val info =
+      runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          context.packageManager.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+        } else {
+          @Suppress("DEPRECATION")
+          context.packageManager.getApplicationInfo(packageName, 0)
+        }
+      }.getOrNull() ?: return false
+    val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+    val isUpdatedSystem = (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+    return isSystem && !isUpdatedSystem
+  }
+
+  /**
+   * Launches the native Android uninstall confirmation dialog (or App Info / Disable settings if
+   * the package is a preinstalled factory system app that Android refuses to uninstall directly).
+   */
+  fun launchUninstall(context: Context, packageName: String): Boolean {
+    val needsNewTask = context !is Activity
+    if (!isNonUpdatableSystemApp(context, packageName)) {
+      val deleteIntent =
+        buildUninstallIntent(packageName).apply {
+          if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      if (runCatching { context.startActivity(deleteIntent) }.isSuccess) {
+        return true
+      }
+      @Suppress("DEPRECATION")
+      val uninstallIntent =
+        Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.fromParts("package", packageName, null)).apply {
+          putExtra(Intent.EXTRA_RETURN_RESULT, true)
+          if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      if (runCatching { context.startActivity(uninstallIntent) }.isSuccess) {
+        return true
+      }
     }
+    return openAppSettings(context, packageName)
+  }
+
+  fun openAppSettings(context: Context, packageName: String): Boolean {
+    val needsNewTask = context !is Activity
+    val detailsIntent =
+      Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", packageName, null),
+      ).apply {
+        if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    return runCatching {
+      context.startActivity(detailsIntent)
+      true
+    }.getOrDefault(false)
+  }
 
   suspend fun loadUpcomingCalendarEvents(context: Context): CalendarAgendaSnapshot =
     withContext(Dispatchers.IO) {

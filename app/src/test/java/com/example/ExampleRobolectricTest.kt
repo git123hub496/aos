@@ -16,17 +16,22 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.media.NotificationMonitor
+import com.example.model.AosGlassPiece
 import com.example.model.AosNotification
 import com.example.model.AppCategory
 import com.example.model.BluetoothStatusInfo
@@ -42,8 +47,11 @@ import com.example.model.InstalledApp
 import com.example.model.WidgetSpan
 import com.example.model.WidgetType
 import com.example.model.WifiStatusInfo
+import com.example.service.AosPiecesDetector
+import com.example.service.PieceNodeCandidate
 import com.example.state.LuminaUiState
 import com.example.state.LuminaViewModel
+import com.example.ui.components.AosPiecesOverlay
 import com.example.ui.components.BackGesturePillOverlay
 import com.example.ui.components.HardwareButtonOverlay
 import com.example.ui.components.NotificationCenterOverlay
@@ -52,8 +60,10 @@ import com.example.ui.components.UnifiedShadeOverlay
 import com.example.ui.home.AppContextMenuOverlay
 import com.example.ui.home.CalendarAgendaWidgetCard
 import com.example.ui.home.HomeGridLayoutEngine
+import com.example.ui.home.LauncherSettingsOverlay
 import com.example.ui.icons.IconThemeEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -335,9 +345,10 @@ class ExampleRobolectricTest {
         notification = notif,
       )!!
 
+    val initialState = vm.uiState.value.copy(mediaAccessGranted = true, notifications = listOf(item))
     composeRule.setContent {
       NotificationCenterOverlay(
-        state = vm.uiState.value.copy(mediaAccessGranted = true, notifications = listOf(item)),
+        state = initialState,
         onDismiss = {},
         onOpenNotification = {},
         onTriggerAction = { _, _ -> },
@@ -364,9 +375,10 @@ class ExampleRobolectricTest {
     var drivingClicked = false
     var dndClicked = false
 
+    val initialState = vm.uiState.value
     composeRule.setContent {
       QuickControlShadeOverlay(
-        state = vm.uiState.value,
+        state = initialState,
         onDismiss = {},
         onOpenAirplaneSettings = {},
         onOpenCellularSettings = {},
@@ -423,18 +435,20 @@ class ExampleRobolectricTest {
         isClearable = false,
       )
 
+    val initialState =
+      vm.uiState.value.copy(
+        mediaAccessGranted = true,
+        currentTimeText = "9:28",
+        currentDateLabel = "MONDAY",
+        currentDayNumber = "21",
+        batteryPercent = 82,
+        isBatteryCharging = true,
+        notifications = listOf(sampleNotif),
+      )
+
     composeRule.setContent {
       UnifiedShadeOverlay(
-        state =
-          vm.uiState.value.copy(
-            mediaAccessGranted = true,
-            currentTimeText = "9:28",
-            currentDateLabel = "MONDAY",
-            currentDayNumber = "21",
-            batteryPercent = 82,
-            isBatteryCharging = true,
-            notifications = listOf(sampleNotif),
-          ),
+        state = initialState,
         onDismiss = {},
         onOpenAirplaneSettings = {},
         onOpenCellularSettings = {},
@@ -488,9 +502,10 @@ class ExampleRobolectricTest {
     val vm = LuminaViewModel()
     vm.setControlShadeProgress(1f)
 
+    val initialState = vm.uiState.value
     composeRule.setContent {
       UnifiedShadeOverlay(
-        state = vm.uiState.value,
+        state = initialState,
         onDismiss = {},
         onOpenAirplaneSettings = {},
         onOpenCellularSettings = {},
@@ -920,5 +935,363 @@ class ExampleRobolectricTest {
     vm.clearBackGesture()
     composeRule.mainClock.advanceTimeBy(350)
     composeRule.onNodeWithTag("custom_back_gesture_pill").assertDoesNotExist()
+  }
+
+  @Test
+  fun `manifest declares REQUEST_DELETE_PACKAGES and uninstall intent targets package URI`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val pkgInfo =
+      context.packageManager.getPackageInfo(
+        context.packageName,
+        android.content.pm.PackageManager.GET_PERMISSIONS,
+      )
+    val perms = pkgInfo.requestedPermissions?.toList().orEmpty()
+    assertTrue(
+      "Expected REQUEST_DELETE_PACKAGES in AndroidManifest",
+      perms.contains(android.Manifest.permission.REQUEST_DELETE_PACKAGES),
+    )
+
+    val uninstallIntent = com.example.data.SystemDeviceRepository.buildUninstallIntent("com.sample.removeme")
+    assertEquals(Intent.ACTION_DELETE, uninstallIntent.action)
+    assertEquals("package:com.sample.removeme", uninstallIntent.data?.toString())
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `custom glass back gesture hides on 3-button dots nav and enables on gesture nav`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val vm = LuminaViewModel()
+    vm.setCustomBackGestureEnabled(context, true)
+
+    android.provider.Settings.Secure.putInt(context.contentResolver, "navigation_mode", 0)
+    vm.refreshNavigationMode(context)
+    assertTrue("Expected 3-button nav to set isGestureNavActive = false", !vm.uiState.value.isGestureNavActive)
+    assertTrue("Expected effectiveCustomBackEnabled = false on 3-button nav", !vm.uiState.value.effectiveCustomBackEnabled)
+
+    vm.updateBackGesture(active = true, isLeftEdge = true, yFraction = 0.5f, progress = 0.8f)
+
+    composeRule.setContent {
+      val state by vm.uiState.collectAsState()
+      BackGesturePillOverlay(state = state, showBackdrop = false)
+    }
+
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("custom_back_gesture_pill").assertDoesNotExist()
+
+    android.provider.Settings.Secure.putInt(context.contentResolver, "navigation_mode", 2)
+    vm.refreshNavigationMode(context)
+    assertTrue("Expected gesture nav to set isGestureNavActive = true", vm.uiState.value.isGestureNavActive)
+    assertTrue("Expected effectiveCustomBackEnabled = true on gesture nav", vm.uiState.value.effectiveCustomBackEnabled)
+
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("custom_back_gesture_pill").assertIsDisplayed()
+  }
+
+  @Test
+  fun `cross window dragging transfers items between home pages and dock and persists`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.getSharedPreferences("aos_launcher_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+    val appA = InstalledApp("a/Main", "pkg.a", "Main", "Alpha", null, AppCategory.UTILITIES, Color.Blue)
+    val appB = InstalledApp("b/Main", "pkg.b", "Main", "Beta", null, AppCategory.ENTERTAINMENT, Color.Green)
+    val appDock = InstalledApp("d/Main", "pkg.d", "Main", "DockApp", null, AppCategory.SOCIAL, Color.Cyan)
+
+    val vm = LuminaViewModel()
+    vm.moveAppFromDockToPage(appA, toPage = 0, targetIndex = 0, context = context)
+    vm.moveAppFromDockToPage(appB, toPage = 0, targetIndex = 1, context = context)
+    vm.moveAppToDock(appDock, fromPage = -1, dockIndex = 0, maxDockApps = 4, context = context)
+
+    // Drag Alpha from Page 0 to Page 1
+    vm.moveItemBetweenPages("app_a/Main", fromPage = 0, toPage = 1, targetIndex = 0, context = context)
+    assertTrue(vm.uiState.value.page0Items.none { it.id == "app_a/Main" })
+    assertTrue(vm.uiState.value.page1Items.any { it.id == "app_a/Main" })
+
+    // Drag Beta from Page 0 into the Dock
+    vm.moveAppToDock(appB, fromPage = 0, dockIndex = 0, maxDockApps = 4, context = context)
+    assertTrue(vm.uiState.value.page0Items.none { it.id == "app_b/Main" })
+    assertEquals("b/Main", vm.uiState.value.dockApps.first().id)
+
+    // Drag DockApp out of Dock onto Page 1
+    vm.moveAppFromDockToPage(appDock, toPage = 1, targetIndex = 1, context = context)
+    assertTrue(vm.uiState.value.dockApps.none { it.id == "d/Main" })
+    assertTrue(vm.uiState.value.page1Items.any { it.id == "app_d/Main" })
+
+    // Confirm persisted layout matches
+    assertTrue("app_a/Main" in com.example.data.SystemDeviceRepository.readOrder(context, "page1"))
+    assertTrue("app_d/Main" in com.example.data.SystemDeviceRepository.readOrder(context, "page1"))
+    assertTrue("b/Main" in com.example.data.SystemDeviceRepository.readOrder(context, "dock"))
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `quick settings brightness and volume sliders respond continuously to vertical drag`() {
+    val vm = LuminaViewModel()
+    vm.setControlShadeProgress(1f)
+    val brightnessState = androidx.compose.runtime.mutableFloatStateOf(0.20f)
+    val volumeState = androidx.compose.runtime.mutableFloatStateOf(0.20f)
+    var brightnessUpdates = 0
+    var volumeUpdates = 0
+
+    val baseState = vm.uiState.value
+    composeRule.setContent {
+      UnifiedShadeOverlay(
+        state =
+          baseState.copy(
+            brightness = brightnessState.floatValue,
+            volume = volumeState.floatValue,
+          ),
+        onDismiss = {},
+        onOpenAirplaneSettings = {},
+        onOpenCellularSettings = {},
+        onOpenWifiSettings = {},
+        onOpenBluetoothSettings = {},
+        onTogglePlayPause = {},
+        onSkipNext = {},
+        onSkipPrev = {},
+        onBrightnessChange = {
+          brightnessUpdates++
+          brightnessState.floatValue = it
+        },
+        onVolumeChange = {
+          volumeUpdates++
+          volumeState.floatValue = it
+        },
+        onToggleFlashlight = {},
+        onLaunchTimer = {},
+        onLaunchCalculator = {},
+        onToggleScreenRecord = {},
+        onToggleDoNotDisturb = {},
+        onToggleTheme = {},
+        onToggleEdgeOverlay = {},
+        onRequestDefaultHome = {},
+        onOpenNotification = {},
+        onTriggerAction = { _, _ -> },
+        onDismissNotification = {},
+        onClearAll = {},
+        topInsetOverride = 24.dp,
+        bottomInsetOverride = 16.dp,
+      )
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("cc_brightness_slider").performTouchInput { swipeUp() }
+    composeRule.waitForIdle()
+    assertTrue(
+      "Brightness should update continuously across swipeUp (updates=$brightnessUpdates, val=${brightnessState.floatValue})",
+      brightnessUpdates > 2 && brightnessState.floatValue > 0.45f,
+    )
+
+    composeRule.onNodeWithTag("cc_volume_slider").performTouchInput { swipeUp() }
+    composeRule.waitForIdle()
+    assertTrue(
+      "Volume should update continuously across swipeUp (updates=$volumeUpdates, val=${volumeState.floatValue})",
+      volumeUpdates > 2 && volumeState.floatValue > 0.45f,
+    )
+
+    composeRule.onNodeWithTag("cc_volume_slider").performTouchInput { swipeDown() }
+    composeRule.waitForIdle()
+    assertTrue(
+      "Volume should decrease on swipeDown (val=${volumeState.floatValue})",
+      volumeState.floatValue < 0.55f,
+    )
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `aOS Pieces defaults to disabled, shows Experimental label, and persists toggle`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.getSharedPreferences("aos_launcher_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+    val vm = LuminaViewModel()
+    assertFalse("aOS Pieces should be disabled by default", vm.uiState.value.aosPiecesEnabled)
+    assertFalse(
+      "Persisted aOS Pieces flag should default to false",
+      com.example.data.SystemDeviceRepository.readAosPiecesEnabled(context),
+    )
+
+    composeRule.setContent {
+      val state by vm.uiState.collectAsState()
+      LauncherSettingsOverlay(
+        visible = true,
+        state = state.copy(edgeOverlayEnabled = false),
+        onDismiss = {},
+        onSetPlainMode = {},
+        onGlassBlurChange = {},
+        onOpenWallpaperStudio = {},
+        onOpenIconStyles = {},
+        onToggleTheme = {},
+        onToggleLabels = {},
+        onToggleParallax = {},
+        onRequestDefaultHome = {},
+        onToggleEdgeOverlay = {},
+        onToggleAosPieces = { vm.setAosPiecesEnabled(context, it) },
+      )
+    }
+
+    composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("settings_aos_pieces_card"))
+    composeRule.onNodeWithText("aOS Pieces").assertIsDisplayed()
+    composeRule.onNodeWithText("EXPERIMENTAL").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_aos_pieces_switch").performClick()
+    composeRule.waitForIdle()
+
+    assertTrue("aOS Pieces should turn on after tapping switch", vm.uiState.value.aosPiecesEnabled)
+    assertTrue(
+      "Persisted aOS Pieces flag should be true after toggle",
+      com.example.data.SystemDeviceRepository.readAosPiecesEnabled(context),
+    )
+    composeRule
+      .onNodeWithTag("settings_lazy_column")
+      .performScrollToNode(hasTestTag("settings_aos_pieces_enable_accessibility"))
+    composeRule.onNodeWithTag("settings_aos_pieces_enable_accessibility").assertIsDisplayed()
+  }
+
+  @Test
+  fun `AosPiecesDetector finds non-aOS buttons and excludes aOS, SystemUI, and large containers`() {
+    val density = 2f
+    val candidates =
+      listOf(
+        // Inside aOS -> must be ignored
+        PieceNodeCandidate(
+          id = "aos_btn",
+          packageName = "com.example",
+          className = "android.widget.Button",
+          leftPx = 40,
+          topPx = 220,
+          rightPx = 280,
+          bottomPx = 310,
+          isClickable = true,
+          isVisible = true,
+          childCount = 0,
+          text = "Inside aOS",
+        ),
+        // SystemUI -> ignored
+        PieceNodeCandidate(
+          id = "sysui_btn",
+          packageName = "com.android.systemui",
+          className = "android.widget.Button",
+          leftPx = 40,
+          topPx = 20,
+          rightPx = 160,
+          bottomPx = 90,
+          isClickable = true,
+          isVisible = true,
+          childCount = 0,
+          text = "Status",
+        ),
+        // EditText -> excluded
+        PieceNodeCandidate(
+          id = "search_input",
+          packageName = "com.android.chrome",
+          className = "android.widget.EditText",
+          leftPx = 30,
+          topPx = 140,
+          rightPx = 600,
+          bottomPx = 230,
+          isClickable = true,
+          isVisible = true,
+          childCount = 0,
+          text = "Search",
+        ),
+        // Huge list item container -> excluded
+        PieceNodeCandidate(
+          id = "big_card",
+          packageName = "com.android.chrome",
+          className = "android.widget.FrameLayout",
+          leftPx = 20,
+          topPx = 240,
+          rightPx = 760,
+          bottomPx = 560,
+          isClickable = true,
+          isVisible = true,
+          childCount = 5,
+          contentDescription = "Article",
+        ),
+        // Real external pill CTA button
+        PieceNodeCandidate(
+          id = "ext_cta",
+          packageName = "com.android.settings",
+          className = "com.google.android.material.button.MaterialButton",
+          leftPx = 80,
+          topPx = 600,
+          rightPx = 360,
+          bottomPx = 696,
+          isClickable = true,
+          isVisible = true,
+          childCount = 1,
+          text = "Save",
+        ),
+        // Real external circular FAB
+        PieceNodeCandidate(
+          id = "ext_fab",
+          packageName = "com.android.settings",
+          className = "com.google.android.material.floatingactionbutton.FloatingActionButton",
+          leftPx = 620,
+          topPx = 1400,
+          rightPx = 732,
+          bottomPx = 1512,
+          isClickable = true,
+          isVisible = true,
+          childCount = 0,
+          contentDescription = "Compose",
+        ),
+      )
+
+    val pieces =
+      AosPiecesDetector.detectButtonPiecesFromCandidates(
+        candidates = candidates,
+        aosPackageName = "com.example",
+        screenWidthPx = 780,
+        screenHeightPx = 1688,
+        statusBarHeightPx = 64,
+        navigationBarHeightPx = 48,
+        density = density,
+      )
+
+    assertEquals(2, pieces.size)
+    assertEquals(80, pieces[0].leftPx)
+    assertEquals(600, pieces[0].topPx)
+    assertEquals(620, pieces[1].leftPx)
+    assertEquals(1400, pieces[1].topPx)
+    // Circular FAB gets half-side corner radius (28dp)
+    assertTrue(pieces[1].cornerRadiusDp >= 27f)
+  }
+
+  @Test
+  @Config(qualifiers = "w390dp-h844dp")
+  fun `AosPiecesOverlay renders liquid glass pieces only when enabled and unobstructed`() {
+    val samplePieces =
+      listOf(
+        AosGlassPiece(
+          id = "save_btn",
+          leftPx = 60,
+          topPx = 420,
+          widthPx = 220,
+          heightPx = 92,
+          cornerRadiusDp = 23f,
+        ),
+      )
+    val vm = LuminaViewModel()
+    vm.updateAosPieces(samplePieces)
+
+    composeRule.setContent {
+      val state by vm.uiState.collectAsState()
+      AosPiecesOverlay(state = state, showBackdrop = false)
+    }
+
+    // Disabled by default -> overlay must not render
+    composeRule.onNodeWithTag("aos_pieces_overlay").assertDoesNotExist()
+
+    // Enable -> pieces overlay appears
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    vm.setAosPiecesEnabled(context, true)
+    vm.updateAosPieces(samplePieces)
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("aos_pieces_overlay").assertIsDisplayed()
+    composeRule.onNodeWithTag("aos_piece_save_btn").assertIsDisplayed()
+
+    // Shade opens -> pieces overlay hides cleanly
+    vm.setControlShadeProgress(0.8f)
+    composeRule.mainClock.advanceTimeBy(300)
+    composeRule.onNodeWithTag("aos_pieces_overlay").assertDoesNotExist()
   }
 }

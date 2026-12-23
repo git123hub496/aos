@@ -35,6 +35,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +69,12 @@ fun Home2DReorderableGrid(
   onMove: (from: Int, to: Int) -> Unit,
   onDragEnd: () -> Unit,
   modifier: Modifier = Modifier,
+  isGloballyDraggedId: (String) -> Boolean = { false },
+  activeDragItemId: String? = null,
+  activeDragPointerInRoot: Offset? = null,
+  onCrossWindowDragStart: ((item: HomeGridItem, pointerInRoot: Offset, grabOffset: Offset, slotWidthPx: Float, slotHeightPx: Float) -> Unit)? = null,
+  onCrossWindowDragMove: ((item: HomeGridItem, pointerInRoot: Offset) -> Unit)? = null,
+  onCrossWindowDragEnd: (() -> Unit)? = null,
   itemContent: @Composable (item: HomeGridItem, spanCols: Int, spanRows: Int, cardHeight: Dp, cellStepPxX: Float, cellStepPxY: Float, dragging: Boolean) -> Unit,
 ) {
   val packed =
@@ -75,11 +83,15 @@ fun Home2DReorderableGrid(
     }
 
   var pressedId by remember { mutableStateOf<String?>(null) }
+  var pressedItem by remember { mutableStateOf<HomeGridItem?>(null) }
   var draggedId by remember { mutableStateOf<String?>(null) }
+  var draggedItem by remember { mutableStateOf<HomeGridItem?>(null) }
   var startPointer by remember { mutableStateOf(Offset.Zero) }
   var pointer by remember { mutableStateOf(Offset.Zero) }
   var grabOffset by remember { mutableStateOf(Offset.Zero) }
   var lastSwapTimeMs by remember { mutableStateOf(0L) }
+  var gridOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+  var pressedSlotSize by remember { mutableStateOf(Size.Zero) }
 
   val currentItems by rememberUpdatedState(items)
   val currentPacked by rememberUpdatedState(packed)
@@ -87,6 +99,10 @@ fun Home2DReorderableGrid(
   val currentOnDragBegin by rememberUpdatedState(onDragBegin)
   val currentOnMove by rememberUpdatedState(onMove)
   val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+  val currentOnCrossStart by rememberUpdatedState(onCrossWindowDragStart)
+  val currentOnCrossMove by rememberUpdatedState(onCrossWindowDragMove)
+  val currentOnCrossEnd by rememberUpdatedState(onCrossWindowDragEnd)
+  val currentGridOrigin by rememberUpdatedState(gridOriginInRoot)
 
   val density = LocalDensity.current
   val dragThresholdPx = with(density) { 14.dp.toPx() }
@@ -106,6 +122,33 @@ fun Home2DReorderableGrid(
     val cellWidthPx = with(density) { cellWidth.toPx() }
     val rowUnitPx = with(density) { rowUnitHeight.toPx() }
 
+    // Live grid reflow when an item is dragged onto this page from another page or the dock
+    androidx.compose.runtime.LaunchedEffect(activeDragItemId, activeDragPointerInRoot, draggedId) {
+      val dk = activeDragItemId ?: return@LaunchedEffect
+      val rootPtr = activeDragPointerInRoot ?: return@LaunchedEffect
+      if (draggedId != null) return@LaunchedEffect
+      val now = System.currentTimeMillis()
+      if (now - lastSwapTimeMs < 95L) return@LaunchedEffect
+      val list = currentItems
+      val fromIdx = list.indexOfFirst { it.id == dk }
+      if (fromIdx < 0) return@LaunchedEffect
+      val localPtr = rootPtr - currentGridOrigin
+      val targetPlacement =
+        currentPacked.placements.firstOrNull { pl ->
+          if (pl.item.id == dk) return@firstOrNull false
+          val left = pl.col * stepPxX
+          val top = pl.row * stepPxY
+          val right = left + pl.spanCols * cellWidthPx + (pl.spanCols - 1) * hGapPx
+          val bottom = top + pl.spanRows * rowUnitPx + (pl.spanRows - 1) * vGapPx
+          localPtr.x in left..right && localPtr.y in top..bottom
+        } ?: return@LaunchedEffect
+      val toIdx = list.indexOfFirst { it.id == targetPlacement.item.id }
+      if (toIdx >= 0 && toIdx != fromIdx) {
+        lastSwapTimeMs = now
+        currentOnMove(fromIdx, toIdx)
+      }
+    }
+
     val totalHeight =
       if (packed.totalRows == 0) 0.dp
       else rowUnitHeight * packed.totalRows + verticalSpacing * (packed.totalRows - 1).coerceAtLeast(0) + 12.dp
@@ -115,6 +158,7 @@ fun Home2DReorderableGrid(
         Modifier
           .fillMaxWidth()
           .height(totalHeight.coerceAtLeast(160.dp))
+          .onGloballyPositioned { gridOriginInRoot = it.positionInRoot() }
           .pointerInput(columns, stepPxX, stepPxY) {
             detectDragGesturesAfterLongPress(
               onDragStart = { start ->
@@ -128,30 +172,48 @@ fun Home2DReorderableGrid(
                     start.x in left..right && start.y in top..bottom
                   }
                 if (hit != null) {
+                  val slotW = hit.spanCols * cellWidthPx + (hit.spanCols - 1) * hGapPx
+                  val slotH = hit.spanRows * rowUnitPx + (hit.spanRows - 1) * vGapPx
                   pressedId = hit.item.id
+                  pressedItem = hit.item
+                  pressedSlotSize = Size(slotW, slotH)
                   startPointer = start
                   pointer = start
                   grabOffset = Offset(start.x - hit.col * stepPxX, start.y - hit.row * stepPxY)
                   currentOnLongPress(hit.item)
                 }
               },
-              onDrag = { change, dragAmount ->
+              onDrag = { change, _ ->
                 val pk = pressedId ?: return@detectDragGesturesAfterLongPress
+                val pItem = pressedItem ?: return@detectDragGesturesAfterLongPress
                 change.consume()
-                pointer += dragAmount
+                pointer = change.position
+                val rootPointer = currentGridOrigin + change.position
                 if (draggedId == null) {
                   val dist = hypot(pointer.x - startPointer.x, pointer.y - startPointer.y)
                   if (dist >= dragThresholdPx) {
                     draggedId = pk
+                    draggedItem = pItem
                     currentOnDragBegin()
+                    currentOnCrossStart?.invoke(
+                      pItem,
+                      rootPointer,
+                      grabOffset,
+                      pressedSlotSize.width,
+                      pressedSlotSize.height,
+                    )
                   } else {
                     return@detectDragGesturesAfterLongPress
                   }
                 }
                 val dk = draggedId ?: return@detectDragGesturesAfterLongPress
+                val dItem = draggedItem ?: pItem
+                currentOnCrossMove?.invoke(dItem, rootPointer)
+
                 val now = System.currentTimeMillis()
                 if (now - lastSwapTimeMs < 95L) return@detectDragGesturesAfterLongPress
 
+                val localPtr = rootPointer - currentGridOrigin
                 val list = currentItems
                 val fromIdx = list.indexOfFirst { it.id == dk }
                 if (fromIdx < 0) return@detectDragGesturesAfterLongPress
@@ -163,7 +225,7 @@ fun Home2DReorderableGrid(
                     val top = pl.row * stepPxY
                     val right = left + pl.spanCols * cellWidthPx + (pl.spanCols - 1) * hGapPx
                     val bottom = top + pl.spanRows * rowUnitPx + (pl.spanRows - 1) * vGapPx
-                    pointer.x in left..right && pointer.y in top..bottom
+                    localPtr.x in left..right && localPtr.y in top..bottom
                   } ?: return@detectDragGesturesAfterLongPress
 
                 val toIdx = list.indexOfFirst { it.id == targetPlacement.item.id }
@@ -175,21 +237,33 @@ fun Home2DReorderableGrid(
               onDragEnd = {
                 val wasDragging = draggedId != null
                 pressedId = null
+                pressedItem = null
                 draggedId = null
-                if (wasDragging) currentOnDragEnd()
+                draggedItem = null
+                if (wasDragging) {
+                  currentOnCrossEnd?.invoke()
+                  currentOnDragEnd()
+                }
               },
               onDragCancel = {
                 val wasDragging = draggedId != null
                 pressedId = null
+                pressedItem = null
                 draggedId = null
-                if (wasDragging) currentOnDragEnd()
+                draggedItem = null
+                if (wasDragging) {
+                  currentOnCrossEnd?.invoke()
+                  currentOnDragEnd()
+                }
               },
             )
           },
     ) {
       packed.placements.forEach { pl ->
         androidx.compose.runtime.key(pl.item.id) {
-          val isDragging = draggedId == pl.item.id
+          val localDragging = draggedId == pl.item.id
+          val globalDragging = isGloballyDraggedId(pl.item.id)
+          val isDragging = localDragging || globalDragging
           val targetX = cellStepX * pl.col
           val targetY = cellStepY * pl.row
           val targetW = cellWidth * pl.spanCols + horizontalSpacing * (pl.spanCols - 1)
@@ -212,7 +286,7 @@ fun Home2DReorderableGrid(
               Modifier
                 .zIndex(if (isDragging) 10f else 0f)
                 .offset {
-                  if (isDragging) {
+                  if (localDragging && currentOnCrossMove == null) {
                     IntOffset(
                       (pointer.x - grabOffset.x).roundToInt(),
                       (pointer.y - grabOffset.y).roundToInt(),
@@ -224,6 +298,7 @@ fun Home2DReorderableGrid(
                 .width(animW)
                 .height(animH)
                 .graphicsLayer {
+                  alpha = if (globalDragging && currentOnCrossMove != null) 0f else 1f
                   scaleX = lift
                   scaleY = lift
                 },

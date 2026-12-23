@@ -291,3 +291,49 @@ fun BackGestureWindowContent(
     }
   }
 }
+
+/**
+ * Experimental system-wide Liquid Glass overlay pieces drawn over detected non-aOS UI buttons by
+ * [AosShadeService].
+ */
+@Composable
+fun AosPiecesWindowContent(
+  viewModel: LuminaViewModel,
+  backdrop: StateFlow<ImageBitmap?>,
+) {
+  val state by viewModel.uiState.collectAsState()
+  val shot by backdrop.collectAsState()
+  val layer = rememberGraphicsLayer()
+
+  LuminaTheme(isMidnight = state.isMidnightMode) {
+    Box(modifier = Modifier.fillMaxSize()) {
+      val bmp = shot
+      if (bmp != null) {
+        Box(modifier = Modifier.fillMaxSize().recordBackdropHidden(layer)) {
+          Image(
+            bitmap = bmp,
+            contentDescription = null,
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+      }
+      val glassBackdrop =
+        remember(layer, bmp, state.glassBlurRadiusDp, state.isPlainSurfaceMode, state.isMidnightMode) {
+          LuminaBackdropInfo(
+            isMidnight = state.isMidnightMode,
+            glassBlurRadiusDp = state.glassBlurRadiusDp,
+            isPlainSurfaceMode = state.isPlainSurfaceMode,
+            layer = if (bmp != null) layer else null,
+          )
+        }
+
+      CompositionLocalProvider(LocalLuminaBackdrop provides glassBackdrop) {
+        AosPiecesOverlay(
+          state = state,
+          showBackdrop = bmp != null,
+        )
+      }
+    }
+  }
+}

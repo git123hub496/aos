@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -69,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -980,24 +982,48 @@ private fun VerticalGlassSlider(
   modifier: Modifier = Modifier,
 ) {
   val normalized = ((value - minValue) / (1f - minValue)).coerceIn(0f, 1f)
+  var isDragging by remember { mutableStateOf(false) }
+  var dragFraction by remember { mutableFloatStateOf(normalized) }
+  val currentNorm by rememberUpdatedState(normalized)
+  val currentMin by rememberUpdatedState(minValue)
+  val currentOnChange by rememberUpdatedState(onValueChange)
+
+  val targetFraction = if (isDragging) dragFraction else normalized
   val animatedFraction by animateFloatAsState(
-    targetValue = normalized,
-    animationSpec = LuminaMotion.snappyFloat(),
+    targetValue = targetFraction,
+    animationSpec = if (isDragging) snap() else LuminaMotion.snappyFloat(),
     label = "sliderFill",
   )
 
   LiquidGlassSurface(
     modifier =
-      modifier.pointerInput(minValue, value) {
-        detectVerticalDragGestures { change, dragAmount ->
-          change.consume()
-          val h = size.height.toFloat().coerceAtLeast(1f)
-          val delta = -dragAmount / h
-          val currentNorm = ((value - minValue) / (1f - minValue)).coerceIn(0f, 1f)
-          val nextNorm = (currentNorm + delta).coerceIn(0f, 1f)
-          onValueChange(minValue + nextNorm * (1f - minValue))
+      modifier
+        .pointerInput(Unit) {
+          detectVerticalDragGestures(
+            onDragStart = {
+              isDragging = true
+              dragFraction = currentNorm
+            },
+            onVerticalDrag = { change, dragAmount ->
+              change.consume()
+              val h = size.height.toFloat().coerceAtLeast(1f)
+              dragFraction = (dragFraction - dragAmount / h).coerceIn(0f, 1f)
+              val minV = currentMin
+              currentOnChange(minV + dragFraction * (1f - minV))
+            },
+            onDragEnd = { isDragging = false },
+            onDragCancel = { isDragging = false },
+          )
         }
-      },
+        .pointerInput(Unit) {
+          detectTapGestures { offset ->
+            val h = size.height.toFloat().coerceAtLeast(1f)
+            val tappedNorm = (1f - (offset.y / h)).coerceIn(0f, 1f)
+            dragFraction = tappedNorm
+            val minV = currentMin
+            currentOnChange(minV + tappedNorm * (1f - minV))
+          }
+        },
     shape = LuminaSquircleShape,
     blurRadius = 24.dp,
   ) {

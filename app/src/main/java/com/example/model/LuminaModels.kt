@@ -277,12 +277,6 @@ data class CalendarEvent(
 )
 
 @Immutable
-data class RecentAppCard(
-  val app: InstalledApp,
-  val openedAtMillis: Long,
-)
-
-@Immutable
 data class WifiStatusInfo(
   val enabled: Boolean = false,
   val connected: Boolean = false,
@@ -301,6 +295,16 @@ data class BluetoothStatusInfo(
 @Immutable
 data class IconBoundsSnapshot(
   val rect: Rect = Rect.Zero,
+)
+
+@Immutable
+data class AosGlassPiece(
+  val id: String,
+  val leftPx: Int,
+  val topPx: Int,
+  val widthPx: Int,
+  val heightPx: Int,
+  val cornerRadiusDp: Float = 16f,
 )
 
 fun formatCountdown(seconds: Int): String {

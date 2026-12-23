@@ -558,7 +558,11 @@ fun Modifier.liquidGlass(
 
           val outerBlur = AndroidRenderEffect.createBlurEffect(outerPx, outerPx, Shader.TileMode.CLAMP)
           heavyLayer.renderEffect =
-            if (lensShader != null && refractionStrength > 0f) {
+            if (
+              Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                lensShader != null &&
+                refractionStrength > 0f
+            ) {
               lensShader.setFloatUniform("size", isz.width.toFloat(), isz.height.toFloat())
               lensShader.setFloatUniform("cornerRadius", corner)
               lensShader.setFloatUniform("refractionStrength", refractionStrength * blurK.coerceAtLeast(0.35f))

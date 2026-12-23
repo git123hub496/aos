@@ -44,7 +44,7 @@ fun BackGesturePillOverlay(
   showBackdrop: Boolean,
   modifier: Modifier = Modifier,
 ) {
-  val isActive = state.customBackGestureEnabled && state.backGestureActive
+  val isActive = state.effectiveCustomBackEnabled && state.backGestureActive
   val targetProgress = if (isActive) state.backGestureProgress.coerceIn(0f, 1f) else 0f
   val reveal by animateFloatAsState(
     targetValue = if (isActive) 1f else 0f,

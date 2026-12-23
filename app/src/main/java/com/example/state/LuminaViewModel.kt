@@ -18,6 +18,7 @@ import com.example.media.MediaMonitor
 import com.example.media.NotificationMonitor
 import com.example.media.NowPlaying
 import com.example.model.AddedAndroidWidget
+import com.example.model.AosGlassPiece
 import com.example.model.AosNotification
 import com.example.model.AosNotificationAction
 import com.example.model.AppCategory
@@ -34,7 +35,6 @@ import com.example.model.IconSizePreset
 import com.example.model.IconStyleMode
 import com.example.model.IconTintOption
 import com.example.model.InstalledApp
-import com.example.model.RecentAppCard
 import com.example.model.WeatherTelemetry
 import com.example.model.WidgetProviderPreview
 import com.example.model.WidgetSpan
@@ -150,12 +150,16 @@ data class LuminaUiState(
   val notificationVolume: Float = 0.65f,
   val alarmVolume: Float = 0.75f,
   val callVolume: Float = 0.70f,
-  // Custom No-Tint Glass Back Gesture Indicator
+  // Custom No-Tint Glass Back Gesture Indicator (only active when Gesture Navigation bar is on)
   val customBackGestureEnabled: Boolean = true,
+  val isGestureNavActive: Boolean = true,
   val backGestureActive: Boolean = false,
   val backGestureIsLeftEdge: Boolean = true,
   val backGestureYFraction: Float = 0.55f,
   val backGestureProgress: Float = 0f,
+  // Experimental aOS Pieces: floating liquid glass overlays on buttons outside aOS (off by default)
+  val aosPiecesEnabled: Boolean = false,
+  val aosPieces: List<AosGlassPiece> = emptyList(),
   val notifications: List<AosNotification> = emptyList(),
   val activeHeadsUp: AosNotification? = null,
   val spotlightOpen: Boolean = false,
@@ -166,13 +170,14 @@ data class LuminaUiState(
   val contextMenuPageIndex: Int = 0,
   val contextMenuItemId: String? = null,
   val contextMenuOriginRect: Rect = Rect.Zero,
-  val isAppSwitcherOpen: Boolean = false,
-  val recentApps: List<RecentAppCard> = emptyList(),
   val iconBoundsMap: Map<String, Rect> = emptyMap(),
   // Real device calendar events
   val calendarSnapshot: CalendarAgendaSnapshot = CalendarAgendaSnapshot(),
   val calendarEvents: List<CalendarEvent> = emptyList(),
-)
+) {
+  val effectiveCustomBackEnabled: Boolean
+    get() = customBackGestureEnabled && isGestureNavActive
+}
 
 class LuminaViewModel : ViewModel() {
   private val _uiState = MutableStateFlow(LuminaUiState())
@@ -290,6 +295,8 @@ class LuminaViewModel : ViewModel() {
     val savedVolY = SystemDeviceRepository.readVolumeButtonYFraction(context)
     val savedPowY = SystemDeviceRepository.readPowerButtonYFraction(context)
     val savedCustomBack = SystemDeviceRepository.readCustomBackGestureEnabled(context)
+    val savedAosPieces = SystemDeviceRepository.readAosPiecesEnabled(context)
+    val gestureNav = SystemDeviceRepository.isGestureNavigationActive(context)
 
     viewModelScope.launch {
       val customBmp = SystemDeviceRepository.loadSavedCustomWallpaper(context)
@@ -327,6 +334,9 @@ class LuminaViewModel : ViewModel() {
             volumeButtonYFraction = savedVolY,
             powerButtonYFraction = savedPowY,
             customBackGestureEnabled = savedCustomBack,
+            isGestureNavActive = gestureNav,
+            aosPiecesEnabled = savedAosPieces,
+            aosPieces = if (savedAosPieces) state.aosPieces else emptyList(),
           )
         rebuildHomePages(context, updated)
       }
@@ -360,6 +370,8 @@ class LuminaViewModel : ViewModel() {
     val volY = SystemDeviceRepository.readVolumeButtonYFraction(context)
     val powY = SystemDeviceRepository.readPowerButtonYFraction(context)
     val customBack = SystemDeviceRepository.readCustomBackGestureEnabled(context)
+    val aosPieces = SystemDeviceRepository.readAosPiecesEnabled(context)
+    val gestureNav = SystemDeviceRepository.isGestureNavigationActive(context)
     _uiState.update {
       it.copy(
         isMidnightMode = midnight,
@@ -371,6 +383,23 @@ class LuminaViewModel : ViewModel() {
         volumeButtonYFraction = volY,
         powerButtonYFraction = powY,
         customBackGestureEnabled = customBack,
+        isGestureNavActive = gestureNav,
+        backGestureActive = if (customBack && gestureNav) it.backGestureActive else false,
+        backGestureProgress = if (customBack && gestureNav) it.backGestureProgress else 0f,
+        aosPiecesEnabled = aosPieces,
+        aosPieces = if (aosPieces) it.aosPieces else emptyList(),
+      )
+    }
+  }
+
+  fun refreshNavigationMode(context: Context) {
+    val gestureNav = SystemDeviceRepository.isGestureNavigationActive(context)
+    _uiState.update {
+      if (it.isGestureNavActive == gestureNav) it
+      else it.copy(
+        isGestureNavActive = gestureNav,
+        backGestureActive = if (gestureNav && it.customBackGestureEnabled) it.backGestureActive else false,
+        backGestureProgress = if (gestureNav && it.customBackGestureEnabled) it.backGestureProgress else 0f,
       )
     }
   }
@@ -419,6 +448,7 @@ class LuminaViewModel : ViewModel() {
     val isHome = SystemDeviceRepository.isDefaultHomeApp(context)
     val canWrite = SystemDeviceRepository.canWriteSystemSettings(context)
     val shadeServiceOn = AosShadeService.isEnabled(context)
+    val gestureNav = SystemDeviceRepository.isGestureNavigationActive(context)
 
     startMediaMonitor(context)
     _uiState.update {
@@ -446,6 +476,7 @@ class LuminaViewModel : ViewModel() {
         isDefaultHomeApp = isHome,
         canWriteSystemSettings = canWrite,
         edgeOverlayEnabled = shadeServiceOn,
+        isGestureNavActive = gestureNav,
       )
     }
   }
@@ -877,13 +908,8 @@ class LuminaViewModel : ViewModel() {
     val launched = SystemDeviceRepository.launchApp(context, app, sourceView, sourceBounds)
     if (launched) {
       _uiState.update { state ->
-        val updatedRecents =
-          listOf(RecentAppCard(app, System.currentTimeMillis())) +
-            state.recentApps.filterNot { it.app.id == app.id }
         state.copy(
-          recentApps = updatedRecents.take(8),
           launchingAppId = app.id,
-          isAppSwitcherOpen = false,
           controlShadeProgress = 0f,
           notificationShadeProgress = 0f,
           spotlightOpen = false,
@@ -898,11 +924,15 @@ class LuminaViewModel : ViewModel() {
   }
 
   fun uninstallApp(context: Context, app: InstalledApp) {
-    dismissAppContextMenu()
-    SystemDeviceRepository.launchSystemAction(
-      context,
-      SystemDeviceRepository.buildUninstallIntent(app.packageName),
-    )
+    _uiState.update {
+      it.copy(
+        contextMenuApp = null,
+        contextMenuItemId = null,
+        isEditMode = false,
+        editMenuOpen = false,
+      )
+    }
+    SystemDeviceRepository.launchUninstall(context, app.packageName)
   }
 
   /** Called when the launcher comes back to the foreground. */
@@ -1378,6 +1408,24 @@ class LuminaViewModel : ViewModel() {
     AosShadeService.instance?.reloadCustomBackSettings()
   }
 
+  fun setAosPiecesEnabled(context: Context, enabled: Boolean) {
+    SystemDeviceRepository.saveAosPiecesEnabled(context, enabled)
+    _uiState.update {
+      it.copy(
+        aosPiecesEnabled = enabled,
+        aosPieces = if (enabled) it.aosPieces else emptyList(),
+      )
+    }
+    AosShadeService.instance?.reloadAosPiecesSettings()
+  }
+
+  fun updateAosPieces(pieces: List<AosGlassPiece>) {
+    _uiState.update { state ->
+      val next = if (state.aosPiecesEnabled) pieces else emptyList()
+      if (state.aosPieces == next) state else state.copy(aosPieces = next)
+    }
+  }
+
   private fun scheduleHardwareButtonRelease() {
     hardwarePressReleaseJob?.cancel()
     hardwarePressReleaseJob =
@@ -1681,6 +1729,167 @@ class LuminaViewModel : ViewModel() {
     SystemDeviceRepository.saveOrder(context, "page$pageIndex", items.map { it.id })
   }
 
+  fun persistAllLayouts(context: Context) {
+    val st = _uiState.value
+    SystemDeviceRepository.saveOrder(context, "page0", st.page0Items.map { it.id })
+    SystemDeviceRepository.saveOrder(context, "page1", st.page1Items.map { it.id })
+    SystemDeviceRepository.saveOrder(context, "dock", st.dockApps.map { it.id })
+  }
+
+  /**
+   * Moves an item (app, folder, built-in widget, or Android widget) cleanly between Page 0 and Page 1.
+   */
+  fun moveItemBetweenPages(
+    itemId: String,
+    fromPage: Int,
+    toPage: Int,
+    targetIndex: Int = -1,
+    context: Context? = null,
+    widgetHostManager: LauncherWidgetHostManager? = null,
+  ) {
+    if (fromPage == toPage) return
+    if (fromPage !in 0..1 || toPage !in 0..1) return
+    _uiState.update { state ->
+      val sourceList = (if (fromPage == 0) state.page0Items else state.page1Items).toMutableList()
+      val moving = sourceList.firstOrNull { it.id == itemId } ?: return@update state
+      sourceList.removeAll { it.id == itemId }
+
+      val destList = (if (toPage == 0) state.page0Items else state.page1Items).toMutableList()
+      destList.removeAll { it.id == itemId }
+
+      val updatedItem =
+        if (moving is HomeGridItem.AndroidWidgetItem) {
+          moving.copy(widget = moving.widget.copy(pageIndex = toPage))
+        } else {
+          moving
+        }
+      val insertAt =
+        if (targetIndex < 0) destList.size else targetIndex.coerceIn(0, destList.size)
+      destList.add(insertAt, updatedItem)
+
+      val nextAddedWidgets =
+        if (moving is HomeGridItem.AndroidWidgetItem) {
+          state.addedAndroidWidgets.map { w ->
+            if (w.appWidgetId == moving.widget.appWidgetId) w.copy(pageIndex = toPage) else w
+          }.also { updated ->
+            widgetHostManager?.saveAddedWidgets(updated)
+          }
+        } else {
+          state.addedAndroidWidgets
+        }
+
+      val nextP0 = if (fromPage == 0) sourceList else destList
+      val nextP1 = if (fromPage == 1) sourceList else destList
+      context?.let {
+        SystemDeviceRepository.saveOrder(it, "page0", nextP0.map { item -> item.id })
+        SystemDeviceRepository.saveOrder(it, "page1", nextP1.map { item -> item.id })
+      }
+      state.copy(
+        page0Items = nextP0,
+        page1Items = nextP1,
+        addedAndroidWidgets = nextAddedWidgets,
+      )
+    }
+  }
+
+  /**
+   * Moves an [InstalledApp] from a home page ([fromPage]) or from another dock slot into the Dock.
+   * If the Dock is already at [maxDockApps], swaps the displaced trailing dock app back onto [fromPage].
+   */
+  fun moveAppToDock(
+    app: InstalledApp,
+    fromPage: Int,
+    dockIndex: Int = -1,
+    maxDockApps: Int = 4,
+    context: Context? = null,
+  ) {
+    _uiState.update { state ->
+      val p0 = state.page0Items.toMutableList()
+      val p1 = state.page1Items.toMutableList()
+      val dock = state.dockApps.toMutableList()
+      val itemId = "app_${app.id}"
+
+      val sourceIdx =
+        when (fromPage) {
+          0 -> p0.indexOfFirst { it.id == itemId }
+          1 -> p1.indexOfFirst { it.id == itemId }
+          else -> -1
+        }
+      p0.removeAll { it.id == itemId }
+      p1.removeAll { it.id == itemId }
+      dock.removeAll { it.id == app.id }
+
+      val clampedCap = maxDockApps.coerceAtLeast(1)
+      if (dock.size >= clampedCap) {
+        val displaced = dock.removeAt(dock.lastIndex)
+        val displacedItem = HomeGridItem.AppItem(displaced)
+        when (fromPage) {
+          1 -> p1.add(sourceIdx.coerceIn(0, p1.size), displacedItem)
+          else -> p0.add(sourceIdx.coerceIn(0, p0.size), displacedItem)
+        }
+      }
+
+      val insertAt = if (dockIndex < 0) dock.size else dockIndex.coerceIn(0, dock.size)
+      dock.add(insertAt, app)
+
+      context?.let {
+        SystemDeviceRepository.saveOrder(it, "page0", p0.map { item -> item.id })
+        SystemDeviceRepository.saveOrder(it, "page1", p1.map { item -> item.id })
+        SystemDeviceRepository.saveOrder(it, "dock", dock.map { d -> d.id })
+      }
+      state.copy(page0Items = p0, page1Items = p1, dockApps = dock)
+    }
+  }
+
+  /**
+   * Moves an app out of the Dock onto home page [toPage] (0 or 1).
+   */
+  fun moveAppFromDockToPage(
+    app: InstalledApp,
+    toPage: Int,
+    targetIndex: Int = -1,
+    context: Context? = null,
+  ) {
+    val safePage = toPage.coerceIn(0, 1)
+    _uiState.update { state ->
+      val dock = state.dockApps.toMutableList()
+      dock.removeAll { it.id == app.id }
+      val p0 = state.page0Items.toMutableList()
+      val p1 = state.page1Items.toMutableList()
+      val newItem = HomeGridItem.AppItem(app)
+      p0.removeAll { it.id == newItem.id }
+      p1.removeAll { it.id == newItem.id }
+
+      if (safePage == 0) {
+        val idx = if (targetIndex < 0) p0.size else targetIndex.coerceIn(0, p0.size)
+        p0.add(idx, newItem)
+      } else {
+        val idx = if (targetIndex < 0) p1.size else targetIndex.coerceIn(0, p1.size)
+        p1.add(idx, newItem)
+      }
+
+      context?.let {
+        SystemDeviceRepository.saveOrder(it, "page0", p0.map { item -> item.id })
+        SystemDeviceRepository.saveOrder(it, "page1", p1.map { item -> item.id })
+        SystemDeviceRepository.saveOrder(it, "dock", dock.map { d -> d.id })
+      }
+      state.copy(page0Items = p0, page1Items = p1, dockApps = dock)
+    }
+  }
+
+  fun moveDockApp(fromIndex: Int, toIndex: Int, context: Context? = null) {
+    _uiState.update { state ->
+      val dock = state.dockApps.toMutableList()
+      if (fromIndex !in dock.indices || toIndex !in dock.indices || fromIndex == toIndex) {
+        return@update state
+      }
+      val moved = dock.removeAt(fromIndex)
+      dock.add(toIndex, moved)
+      context?.let { SystemDeviceRepository.saveOrder(it, "dock", dock.map { d -> d.id }) }
+      state.copy(dockApps = dock)
+    }
+  }
+
   /** Reorders home widgets by id ("w_WEATHER", "w_CALENDAR", "a_<id>"). */
   fun moveWidget(currentIds: List<String>, fromIndex: Int, toIndex: Int) {
     if (fromIndex !in currentIds.indices || toIndex !in currentIds.indices || fromIndex == toIndex) return
@@ -1774,7 +1983,6 @@ class LuminaViewModel : ViewModel() {
   fun closeOverlaysToHome() {
     _uiState.update {
       it.copy(
-        isAppSwitcherOpen = false,
         contextMenuApp = null,
         openFolderId = null,
         openHubCategory = null,
@@ -1786,31 +1994,6 @@ class LuminaViewModel : ViewModel() {
         launcherSettingsOpen = false,
         controlShadeProgress = 0f,
         notificationShadeProgress = 0f,
-      )
-    }
-  }
-
-  fun openAppSwitcher() {
-    _uiState.update {
-      it.copy(
-        isAppSwitcherOpen = true,
-        controlShadeProgress = 0f,
-        notificationShadeProgress = 0f,
-        spotlightOpen = false,
-        openFolderId = null,
-        openHubCategory = null,
-        contextMenuApp = null,
-        editMenuOpen = false,
-      )
-    }
-  }
-
-  fun dismissRecentApp(app: InstalledApp) {
-    _uiState.update { state ->
-      val next = state.recentApps.filterNot { it.app.id == app.id }
-      state.copy(
-        recentApps = next,
-        isAppSwitcherOpen = if (next.isEmpty()) false else state.isAppSwitcherOpen,
       )
     }
   }
